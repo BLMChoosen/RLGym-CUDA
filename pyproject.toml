@@ -32,7 +32,7 @@ dependencies = [
 [project.optional-dependencies]
 cuda = [
     "torch>=2.0",
-    "rocketsim-cuda>=0.1.8",
+    "rocketsim-cuda>=0.1.10",
 ]
 test = [
     "pytest>=7.0",

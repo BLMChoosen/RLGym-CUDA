@@ -152,8 +152,8 @@ Configuration header:
 - **`touches` per rollout:** `88` (update 1) to **`1,331`** (peak at update 146, `1,247` at update 160 — **15x** increase in ball hits).
 - **Policy & value convergence:** Policy entropy decreased smoothly from `4.4975` to `2.4408`, value loss converged from `0.28–3.17` down to `0.033–0.042`, and VRAM stayed flat at `58.5 MiB` across all 160 updates with zero `NaN`/`Inf`.
 
-> **Upstream `rocketsim-cuda 0.1.8` Physics Note (`goals=0` Root Cause):**
-> Direct inspection of `RocketSim/include/rocketsim_cuda/physics/arena_sdf.cuh` (lines 77–135) and `contact_solver.cuh` (lines 407–420) plus live GPU ball-launch verification confirms why `goals=0` occurs from interior play in `rocketsim-cuda 0.1.8`: `arena_sdf_and_normal` only enters the goal-cavity branch when `y_abs >= SDF_ARENA_EXTENT_Y` (`5120.0`), while `resolve_ball_arena_collision` triggers whenever `dist < ball_radius` (`92.75`), which occurs at `y_abs = 5120.0 - 92.75 = 5027.25` against the `arena_sdf_2d_wall` back wall (`d_back = 5120 - y_abs`). Because `rlgym-cuda` does not modify or recompile `RocketSim`, interior shots bounce at `y_abs ~ 5024` and `is_goal` triggers only when the ball is placed past `|y| > 5215.5`.
+> **Upstream `rocketsim-cuda 0.1.8`/`0.1.9` Physics Note (`goals=0` Root Cause — Fixed in `0.1.10`):**
+> In `rocketsim-cuda 0.1.8`/`0.1.9`, `arena_sdf_and_normal` only entered the goal-cavity branch when `y_abs >= SDF_ARENA_EXTENT_Y` (`5120.0`), causing interior shots to bounce off an invisible wall at `y_abs ~ 5028.75`. This was fixed in **`rocketsim-cuda 0.1.10`** (opening the goal mouth for `y_abs < 5120.0` with goalpost and crossbar rim SDF handling); re-running `train_ppo_gpu.py --mode 1v1 --num-envs 1024 --total-steps 2097152` on `0.1.10` immediately confirmed **52 goals across 32 updates** in normal play.
 
 ---
 

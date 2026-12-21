@@ -136,7 +136,7 @@ def test_pyproject_metadata_and_optional_cuda_dependencies() -> None:
     opt_deps: Dict[str, List[str]] = proj["optional-dependencies"]
     assert "cuda" in opt_deps
     assert "torch>=2.0" in opt_deps["cuda"]
-    assert "rocketsim-cuda>=0.1.8" in opt_deps["cuda"]
+    assert "rocketsim-cuda>=0.1.10" in opt_deps["cuda"]
     assert "test" in opt_deps
     assert any(d.startswith("pytest") for d in opt_deps["test"])
 

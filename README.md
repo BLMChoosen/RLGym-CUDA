@@ -1,8 +1,24 @@
+<div align="center">
+
 # RLGym-CUDA
 
-**Zero-copy GPU/CUDA modular RLGym v2 environment built on [`rocketsim-cuda`](../RocketSim) and PyTorch.**
+**Zero-Copy GPU/CUDA Modular RLGym v2 Environment**
 
-`RLGym-CUDA` is an open-source, pure Python and PyTorch GPU-native wrapper over [`RocketSimBatchedEnv`](../RocketSim/python/rocketsim_cuda/gym_env.py). It mirrors the modular composition of [RLGym v2](../RLGym-Original) (`ObsBuilder`, `RewardFunction`, `ActionParser`, `StateMutator`, `DoneCondition`, `SharedInfoProvider`, `TransitionEngine`, `Renderer`) while keeping the entire rollout loop in GPU VRAM (`cuda:0`) with **zero host-device transfers** (`cudaMemcpy = 0`) and no per-arena Python or NumPy loops.
+[![CUDA](https://img.shields.io/badge/CUDA-12.0%2B-76B900?logo=nvidia&logoColor=white)](https://developer.nvidia.com/cuda-toolkit)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.0%2B%20Zero--Copy-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
+[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20Windows-lightgrey.svg)]()
+
+<br>
+
+<img src="assets/banner.png" alt="RLGym-CUDA Banner" width="800"/>
+
+<p align="center">
+  An open-source, pure Python and PyTorch GPU-native wrapper over <a href="https://github.com/BLMChoosen/RocketSim-CUDA">RocketSim-CUDA</a> mirroring the modular composition of <a href="https://github.com/lucas-emery/rocket-league-gym">RLGym v2</a> (<code>ObsBuilder</code>, <code>RewardFunction</code>, <code>ActionParser</code>, <code>StateMutator</code>, <code>DoneCondition</code>, <code>SharedInfoProvider</code>, <code>TransitionEngine</code>, <code>Renderer</code>) while keeping the entire rollout loop in GPU VRAM (<code>cuda:0</code>) with <b>zero host-device transfers</b> (<code>cudaMemcpy = 0</code>).
+</p>
+
+</div>
 
 > **Status (`v0.2.0` Phase 3):** Release-ready modular GPU environment featuring fused PyTorch hot-path ops, opt-in 3-segment CUDA Graph capture (`CUDAGraphEnvWrapper` up to **`5.08M` env steps/s** in `1v1` and **`2.53M` env steps/s** in `2v2` on RTX 5060), safe `torch.compile` fallback utilities (`maybe_compile`, `is_triton_available`), `RocketSimVisRenderer`, pure-GPU PPO with `--save-checkpoint` / `--resume` / `--render-env` (validated over `20.97M` steps on RTX 5060), GitHub Actions packaging CI, and CPU-safe packaging tests.
 
