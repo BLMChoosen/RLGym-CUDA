@@ -1,141 +1,176 @@
-# RLGym-CUDA Phase 2 Benchmarks, Profiling, and Training Results
+# RLGym-CUDA Benchmarks, Profiling, and Training Results (`v0.2.0`)
 
-This document records the reproducible GPU rollout benchmarks, `torch.profiler` and CUDA Event phase breakdowns, pure-GPU PPO training runs, `RocketSimVisRenderer` UDP packet schema, and Phase 3 optimization recommendations for `RLGym-CUDA`.
+This document records reproducible GPU rollout benchmarks, `torch.profiler` and CUDA Event phase breakdowns, `torch.compile` and CUDA Graph findings, the real `20,971,520`-step PPO learning run on RTX 5060, and Phase 2 historical baselines for `RLGym-CUDA`.
 
-## Test environment
+## Test Environment
 
-All measurements in this document were collected in a single idle session on the following hardware and software stack:
+All Phase 3 measurements were collected on the following hardware and software stack:
 
 - **GPU:** NVIDIA GeForce RTX 5060 (8 GiB VRAM, `cuda:0`)
 - **OS & Python:** Windows (`win_amd64`), Python `3.14.7` (`.venv`)
-- **Packages:** `torch 2.11.0+cu128`, `rocketsim-cuda 0.1.8`, `rlgym-api 2.0.0`, `rlgym 2.0.1`, `rlgym-cuda 0.1.0`, `pytest 9.2.0`
-- **Test suite:** `119 passed` in `31.59 s` (`.\.venv\Scripts\pytest.exe -v`)
+- **Packages:** `torch 2.11.0+cu128`, `rocketsim-cuda 0.1.8`, `rlgym-api 2.0.0`, `rlgym 2.0.1`, `rlgym-cuda 0.2.0`, `pytest 9.2.0`
 
 ---
 
-## Rollout throughput benchmarks (`examples/bench_rollout_gpu.py`)
+## Phase 3 Rollout Throughput (`examples/bench_rollout_gpu.py`)
 
-Both before and after measurements use `examples/bench_rollout_gpu.py` with `num_envs=4096`, `tick_skip=8`, `warmup_steps=50`, `steps=500`, `DefaultObs(zero_padding=None)`, `LookupTableAction`, `CombinedReward((GoalReward(), 10.0), (TouchReward(), 1.0), (VelocityBallToGoalReward(), 0.5), (VelocityPlayerToBallReward(), 0.1))`, `GoalCondition()`, `TimeoutCondition(timeout_seconds=300.0)`, and `auto_reset=True`.
+All benchmarks use `num_envs=4096`, `tick_skip=8`, `warmup_steps=50`, `steps=500`, `DefaultObs(zero_padding=None)`, `LookupTableAction`, `CombinedReward((GoalReward(), 10.0), (TouchReward(), 1.0), (VelocityBallToGoalReward(), 0.5), (VelocityPlayerToBallReward(), 0.1))`, `GoalCondition()`, `TimeoutCondition(timeout_seconds=300.0)`, and `auto_reset=True`.
 
-To reproduce the rollout benchmarks, run:
+To reproduce the Phase 3 rollout benchmarks, run:
 
 ```powershell
 .\.venv\Scripts\python.exe examples/bench_rollout_gpu.py --num-envs 4096 --team-size 1 --tick-skip 8 --warmup-steps 50 --steps 500
+.\.venv\Scripts\python.exe examples/bench_rollout_gpu.py --num-envs 4096 --team-size 1 --tick-skip 8 --warmup-steps 50 --steps 500 --cuda-graph
 .\.venv\Scripts\python.exe examples/bench_rollout_gpu.py --num-envs 4096 --team-size 2 --tick-skip 8 --warmup-steps 50 --steps 500
+.\.venv\Scripts\python.exe examples/bench_rollout_gpu.py --num-envs 4096 --team-size 2 --tick-skip 8 --warmup-steps 50 --steps 500 --cuda-graph
 ```
 
-| Configuration | Phase | Elapsed (500 steps) | Env Steps/s | Agent Steps/s | Physics Ticks/s | Speedup |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`1v1`** (`cars_per_env=2`, `obs_dim=85`) | Pre-optimization | `2.0469 s` | `1,000,529` | `2,001,058` | `8,004,234` | — |
-| **`1v1`** (`cars_per_env=2`, `obs_dim=85`) | Post-optimization | `1.2987 s` | `1,577,016` | `3,154,031` | `12,616,125` | **+57.6%** |
-| **`2v2`** (`cars_per_env=4`, `obs_dim=127`) | Pre-optimization | `2.1158 s` | `967,963` | `3,871,851` | `7,743,702` | — |
-| **`2v2`** (`cars_per_env=4`, `obs_dim=127`) | Post-optimization | `1.3712 s` | `1,493,605` | `5,974,418` | `11,948,837` | **+54.3%** |
+| Configuration | Mode | Elapsed (500 steps) | Env Steps/s | Agent Steps/s | Physics Ticks/s | Notes |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| **`1v1`** (`C=2`, `obs_dim=85`) | Phase 2 baseline | `1.2987 s` | `1,577,016` | `3,154,031` | `12,616,125` | Phase 2 post-opt reference |
+| **`1v1`** (`C=2`, `obs_dim=85`) | Pre-Phase 3 session eager | `1.7538 s` | `1,167,726` | `2,335,452` | `9,341,810` | Session baseline before M1 |
+| **`1v1`** (`C=2`, `obs_dim=85`) | Post-Phase 3 eager (fused ops) | `1.2316 s`–`1.3737 s` | `1,490,903`–`1,662,884` | `2,981,806`–`3,325,767` | `11.93M`–`13.30M` | Manual PyTorch fusion |
+| **`1v1`** (`C=2`, `obs_dim=85`) | `--compile` (`inductor`) | `1.2213 s` | `1,676,834` | `3,353,668` | `13,414,672` | `TritonMissing` warning -> safe eager fallback |
+| **`1v1`** (`C=2`, `obs_dim=85`) | `--compile --compile-backend cudagraphs` | `0.7618 s` | `2,688,251` | `5,376,502` | `21,506,008` | Dynamo `cudagraphs` backend |
+| **`1v1`** (`C=2`, `obs_dim=85`) | **`--cuda-graph` (`CUDAGraphEnvWrapper`)** | **`0.4032 s`–`0.4267 s`** | **`4,799,534`–`5,079,856`** | **`9,599,068`–`10,159,713`** | **`38.40M`–`40.64M`** | **3.0x–3.2x** vs Phase 2 (`1.58M`) |
+| **`2v2`** (`C=4`, `obs_dim=127`) | Phase 2 baseline | `1.3712 s` | `1,493,605` | `5,974,418` | `11,948,837` | Phase 2 post-opt reference |
+| **`2v2`** (`C=4`, `obs_dim=127`) | Pre-Phase 3 session eager | `1.4876 s` | `1,376,754` | `5,507,018` | `11,014,035` | Session baseline before M1 |
+| **`2v2`** (`C=4`, `obs_dim=127`) | Post-Phase 3 eager (fused ops) | `1.2418 s`–`1.3519 s` | `1,514,945`–`1,649,169` | `6,059,778`–`6,596,675` | `12.12M`–`13.19M` | Manual PyTorch fusion |
+| **`2v2`** (`C=4`, `obs_dim=127`) | `--compile --compile-backend cudagraphs` | `0.9964 s` | `2,055,398` | `8,221,592` | `16,443,184` | Dynamo `cudagraphs` backend |
+| **`2v2`** (`C=4`, `obs_dim=127`) | **`--cuda-graph` (`CUDAGraphEnvWrapper`)** | **`0.8092 s`–`0.8362 s`** | **`2,449,117`–`2,530,995`** | **`9,796,466`–`10,123,982`** | **`19.59M`–`20.25M`** | **1.64x–1.69x** vs Phase 2 (`1.49M`) |
 
 ---
 
-## Rollout profiler analysis (`examples/profile_rollout_gpu.py`)
+## Phase 3 Profiler Breakdown (`examples/profile_rollout_gpu.py`)
 
-`examples/profile_rollout_gpu.py` profiles `RLGymCudaEnv.step()` across six `torch.profiler.record_function` scopes (`action_parser`, `rocketsim_cuda.step`, `done_conditions`, `reward_fn`, `auto_reset`, `obs_builder`) without adding profiling overhead to production `RLGymCudaEnv.step()` calls. Because Windows non-administrator sessions return `CUPTI_ERROR_INVALID_DEVICE` during Kineto GPU counter initialization, `examples/profile_rollout_gpu.py` runs a second pass using `torch.cuda.Event(enable_timing=True)` pairs per phase to measure GPU stream execution time accurately alongside the `torch.profiler` CPU dispatch breakdown.
-
-To run the profiler for `1v1` and `2v2`, run:
+To run the profiler for `1v1` and `2v2` (both eager and `--cuda-graph`), run:
 
 ```powershell
 .\.venv\Scripts\python.exe examples/profile_rollout_gpu.py --num-envs 4096 --team-size 1 --tick-skip 8 --warmup-steps 50 --steps 100
+.\.venv\Scripts\python.exe examples/profile_rollout_gpu.py --num-envs 4096 --team-size 1 --tick-skip 8 --warmup-steps 50 --steps 100 --cuda-graph
 .\.venv\Scripts\python.exe examples/profile_rollout_gpu.py --num-envs 4096 --team-size 2 --tick-skip 8 --warmup-steps 50 --steps 100
+.\.venv\Scripts\python.exe examples/profile_rollout_gpu.py --num-envs 4096 --team-size 2 --tick-skip 8 --warmup-steps 50 --steps 100 --cuda-graph
 ```
 
-### Bottleneck diagnosis (pre-optimization)
+### Eager 6-Phase Comparison (`warmup=50`, `steps=100`)
 
-The baseline profiler revealed that `RLGymCudaEnv.step()` was **CPU op-launch bound**, not GPU-compute bound:
+#### `1v1` (`num_envs=4096`, `cars_per_env=2`, `tick_skip=8`)
 
-1. Total CPU dispatch time across the 6 phases (`539.3 ms` in `1v1`, `582.7 ms` in `2v2` over 100 steps) exceeded GPU stream execution time (`440.1 ms` in `1v1`, `413.3 ms` in `2v2`).
-2. `obs_builder` (`33.8%` CPU in `1v1`), `reward_fn` (`23.9%`), `auto_reset` (`22.2%`), and `rocketsim_cuda.step` (`14.8%`) launched dozens of tiny PyTorch elementwise/copy ops per step (`3,800` `aten::copy_`, `3,200` `aten::mul`, `1,800` `aten::to`, `1,200` `aten::sub`, `900` `aten::where`, and `500` `aten::index` calls per 100 steps in `1v1`).
-3. `BatchedTransitionEngine.step()` and `reset_masked()` re-wrapped 26–30 static `GpuTensorView` pointers via `torch.from_dlpack` on every step even though `RocketSimBatchedEnv` allocates monolithic VRAM buffers once.
+| Phase | Pre-M1 CPU (ms) | Post-M1 CPU (ms) | CPU Change | Pre-M1 CUDA Ev (ms) | Post-M1 CUDA Ev (ms) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `action_parser` | `9.105` | `9.002` | `-1.1%` | — | — |
+| `rocketsim_cuda.step` | `37.094` | `37.199` | `+0.3%` | — | — |
+| `done_conditions` | `15.310` | `13.275` | **`-13.3%`** | — | — |
+| `reward_fn` | `118.417` | `95.717` | **`-19.2%`** | — | — |
+| `auto_reset` | `52.808` | `52.834` | `+0.0%` | — | — |
+| `obs_builder` | `118.910` | `109.387` | **`-8.0%`** | — | — |
+| **Total (6 phases)** | **`351.644`** | **`317.415`** | **`-9.7%`** | **`271.015`** | **`251.595`** (`-7.2%`) |
 
-### Per-phase breakdown (`1v1`, `num_envs=4096`, `tick_skip=8`, `100` steps)
+#### `2v2` (`num_envs=4096`, `cars_per_env=4`, `tick_skip=8`)
 
-| Phase | Pre CPU (ms) | Pre CPU % | Pre CUDA Ev (ms) | Post CPU (ms) | Post CPU % | Post CUDA Ev (ms) | CPU Change |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `action_parser` | `9.364` | `1.7%` | `8.568` | `9.111` | `2.6%` | `8.004` | `-2.7%` |
-| `rocketsim_cuda.step` | `79.967` | `14.8%` | `85.955` | `37.403` | `10.6%` | `77.050` | **`-53.2%`** |
-| `done_conditions` | `19.136` | `3.5%` | `7.915` | `15.295` | `4.4%` | `6.609` | `-20.1%` |
-| `reward_fn` | `128.937` | `23.9%` | `100.780` | `117.405` | `33.4%` | `58.763` | `-8.9%` |
-| `auto_reset` | `119.821` | `22.2%` | `101.439` | `54.059` | `15.4%` | `42.864` | **`-54.9%`** |
-| `obs_builder` | `182.042` | `33.8%` | `135.447` | `118.029` | `33.6%` | `86.041` | **`-35.2%`** |
-| **Total (6 phases)** | **`539.269`** | `100.0%` | **`440.103`** | **`351.301`** | `100.0%` | **`279.330`** | **`-34.9%`** |
+| Phase | Pre-M1 CPU (ms) | Post-M1 CPU (ms) | CPU Change | Pre-M1 CUDA Ev (ms) | Post-M1 CUDA Ev (ms) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `action_parser` | `11.378` | `8.901` | **`-21.8%`** | — | — |
+| `rocketsim_cuda.step` | `49.020` | `37.731` | **`-23.0%`** | — | — |
+| `done_conditions` | `19.429` | `13.426` | **`-30.9%`** | — | — |
+| `reward_fn` | `149.467` | `85.584` | **`-42.7%`** | — | — |
+| `auto_reset` | `78.964` | `75.663` | `-4.2%` | — | — |
+| `obs_builder` | `167.720` | `117.909` | **`-29.7%`** | — | — |
+| **Total (6 phases)** | **`475.978`** | **`339.214`** | **`-28.7%`** | **`310.527`** | **`265.658`** (`-14.4%`) |
 
-### Per-phase breakdown (`2v2`, `num_envs=4096`, `tick_skip=8`, `100` steps)
+### CUDA Graph 5-Phase Replay (`--cuda-graph`, `warmup=50`, `steps=100`)
 
-| Phase | Pre CPU (ms) | Pre CPU % | Pre CUDA Ev (ms) | Post CPU (ms) | Post CPU % | Post CUDA Ev (ms) | CPU Change |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `action_parser` | `9.749` | `1.7%` | `7.941` | `9.560` | `2.5%` | `7.764` | `-1.9%` |
-| `rocketsim_cuda.step` | `81.975` | `14.1%` | `152.880` | `39.034` | `10.2%` | `149.485` | **`-52.4%`** |
-| `done_conditions` | `17.217` | `3.0%` | `1.991` | `15.502` | `4.1%` | `7.005` | `-10.0%` |
-| `reward_fn` | `136.984` | `23.5%` | `31.138` | `114.161` | `29.9%` | `25.069` | `-16.7%` |
-| `auto_reset` | `130.686` | `22.4%` | `91.016` | `69.925` | `18.3%` | `20.706` | **`-46.5%`** |
-| `obs_builder` | `206.134` | `35.4%` | `128.324` | `133.513` | `35.0%` | `81.038` | **`-35.2%`** |
-| **Total (6 phases)** | **`582.745`** | `100.0%` | **`413.289`** | **`381.695`** | `100.0%` | **`291.066`** | **`-34.5%`** |
-
-### Implemented optimizations
-
-The following zero-sync, backward-compatible optimizations produced the gains above without changing public contracts or `data_ptr()` stability:
-
-1. **Packed 5-event buffers (`src/rlgym_cuda/api/state.py`):** Replaced 5-element Python loops over `touches`, `shots`, `saves`, `goals`, and `assists` with contiguous `[5, N, C]` `int64` tensors (`_prev_totals`, `_scratch_totals`, `_deltas_buf`), cutting `snapshot_totals`, `update_deltas`, and `reset_deltas` from 30 kernel launches per step down to 6.
-2. **Packed terminal delta snapshots (`src/rlgym_cuda/env.py`):** Pre-allocated a single `[5, N, C]` `_delta_snapshot` buffer so `_snapshot_terminal_info` copies all 5 `delta_*` tensors in 1 `copy_` instead of 5 while keeping `_terminal_snapshots` isolated across `auto_reset=True`.
-3. **Eliminated redundant DLPack re-wrapping (`src/rlgym_cuda/api/engine.py`):** In `BatchedTransitionEngine.step()` and `reset_masked()`, when backed directly by `RocketSimBatchedEnv`, calls `sim.step_actions` and `sim.reset_masked` directly without re-wrapping 26–30 static `GpuTensorView` pointers via `torch.from_dlpack` on every step.
-4. **Fused `DefaultObs` kernels and `1v1` fast path (`src/rlgym_cuda/obs_builders/default_obs.py`):**
-   - Precomputed `_pad_order_per_car` (`[C, 34]`) to gather team-ordered boost pads in 1 `aten::index` op instead of 3.
-   - Precomputed `_ball_scale_inv`, `_car_scale`, `_self_car_scale_inv`, and `_orange_car_scale_inv` to fuse normalization coefficients and team inversion into single multiplications.
-   - Stacked the 4 boolean/uint8 car flags before casting once to `float32`, and halved quaternion scalar multiplies.
-   - Added a `c == 2` (`1v1`, `zero_padding=None`) fast path using `torch.stack((cars_blue[:, 1, :], cars_orange[:, 0, :]), dim=1)` instead of 2D fancy indexing, verified by `test_1v1_blue_orange_mirror_symmetry_and_opponent_frame` in `tests/test_obs_builder.py`.
-
-In `1v1`, these changes reduced `aten::copy_` calls per 100 steps from `3,800` to `1,600` (`-57.9%`), `aten::mul` from `3,200` to `2,100` (`-34.4%`), `aten::index` from `500` to `200` (`-60.0%`), and `aten::masked_fill_` from `500` to `100` (`-80.0%`).
+| Phase | `1v1` CPU (ms) | `2v2` CPU (ms) |
+| :--- | :---: | :---: |
+| `graph_pre` | `9.830` | `10.934` |
+| `rocketsim_cuda.step` | `19.193` | `53.496` |
+| `graph_post_step` | `3.846` | `2.976` |
+| `sim.reset_masked` | `4.406` | `6.821` |
+| `graph_post_reset` | `3.543` | `5.898` |
+| **Total (5 phases)** | **`40.817`** (**`-88.4%`** vs `351.644`) | **`80.126`** (**`-83.2%`** vs `475.978`) |
+| **Total CUDA Events** | **`80.284`** | **`160.809`** |
 
 ---
 
-## Pure-GPU PPO training runs (`examples/train_ppo_gpu.py`)
+## Phase 3 Technical Findings & Constraints
 
-Both runs executed end-to-end on `cuda:0` (actor-critic inference, `RLGymCudaEnv` stepping, rollout buffering, GAE, and mini-batch PPO updates) with zero host-device copies inside the rollout loop and zero `NaN`/`Inf` occurrences. Note that update `1` includes initial CUDA/cuBLAS context warmup; updates `2+` reflect steady-state training throughput.
+1. **Manual PyTorch kernel fusion & dispatch pruning (eager path):**
+   - `VelocityBallToGoalReward` and `VelocityPlayerToBallReward` now cache static `team_ids` target goals and replace `[N, C, 3]` normalized direction tensors and divisions with fused `dot * rsqrt(dot_sq.clamp_min(1e-16)) * (1 / max_speed)`.
+   - `GoalReward` eliminates redundant `ones_like`/`neg_ones`/`zeros_like` tensor allocations; `CombinedReward` initializes from the first active term and accumulates in-place via `.add_(..., alpha=weight)`.
+   - `DefaultObs` consolidates scratch buffers and adds `build_obs_into` for zero-copy static output writes while keeping standard `build_obs` safe from output aliasing.
+   - `TimeoutCondition` caches `int64` tick buffers, and `RLGymCudaEnv._apply_masked_reset` skips stateless built-in masked resets when verified by exact method identity (`type(comp).reset is <Builtin>.reset`).
+2. **`torch.compile` on Windows + Python 3.14 (`cp314`):**
+   - `triton` is unavailable on Windows `cp314-win_amd64`, so `torch.compile(..., backend="inductor")` raises `torch._inductor.exc.TritonMissing`.
+   - Rather than forcing fragile compiler workarounds, `rlgym_cuda.compile_utils.maybe_compile` checks `is_triton_available()`, emits a clear `RuntimeWarning`, and safely falls back to eager execution when `backend="inductor"` is requested without Triton.
+   - `torch.compile(..., backend="cudagraphs")` succeeds without Triton (`2.69M` env/s `1v1`, `2.06M` env/s `2v2`), though explicit 3-segment capture in `CUDAGraphEnvWrapper` outperforms Dynamo `cudagraphs` (`5.08M` vs `2.69M` env/s `1v1`).
+3. **`SimContext` Stream 0 vs. PyTorch Capture Stream:**
+   - `RocketSimBatchedEnv.sim.get_stream()` returns `0` (legacy CUDA default stream), whereas `torch.cuda.graph()` captures on a dedicated non-default capture stream. Attempting monolithic capture emits `UserWarning: The CUDA Graph is empty`.
+   - `CUDAGraphEnvWrapper` resolves this cleanly without recompiling `rocketsim-cuda` by capturing the three pure-PyTorch tensor segments around stream-0 `SimContext` calls (`_graph_pre`, `sim.step_actions`, `_graph_post_step`, `sim.reset_masked`, `_graph_post_reset`).
 
-### `1v0` run (`--mode 1v0 --num-envs 2048 --rollout-steps 32 --total-steps 262144`)
+---
+
+## Real RTX 5060 PPO Learning Run (`1v0`, `20,971,520` Steps)
 
 Command:
 
 ```powershell
-.\.venv\Scripts\python.exe examples/train_ppo_gpu.py --mode 1v0 --num-envs 2048 --rollout-steps 32 --total-steps 262144
+.\.venv\Scripts\python.exe examples/train_ppo_gpu.py --mode 1v0 --num-envs 1024 --rollout-steps 128 --total-steps 20971520 --minibatch-size 16384 --update-epochs 3 --lr 5e-4 --gamma 0.99 --ent-coef 0.003 --timeout-seconds 8.53 --goal-weight 10.0 --touch-weight 1.0 --ball-goal-weight 2.0 --player-ball-weight 0.2
 ```
+
+Configuration header:
+`RLGym-CUDA Pure-GPU PPO | device=NVIDIA GeForce RTX 5060 (cuda:0) | mode=1v0 (N=1024, C=1, T=128, batch=131072, mb=16384, epochs=3, updates=160, obs_dim=64, actions=90)` (wall-clock duration: `2m03s`).
+
+### Learning Trajectory (Sampled Milestones Across All 160 Updates)
 
 | Update | Global Steps | `sps_env` (agent/s) | `sps_train` (agent/s) | Mean Reward | Touches | Goals | Policy Loss | Value Loss | Entropy | VRAM (MiB) |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `1/4` | `65,536` | `50,675` | `28,315` | `+0.02021` | `0` | `0` | `-0.01037` | `0.03130` | `4.4934` | `40.2` |
-| `2/4` | `131,072` | `423,729` | `129,740` | `+0.00986` | `74` | `0` | `-0.00585` | `0.04391` | `4.4876` | `40.2` |
-| `3/4` | `196,608` | `440,360` | `134,045` | `-0.00920` | `67` | `0` | `-0.00627` | `0.04639` | `4.4819` | `40.2` |
-| `4/4` | `262,144` | `463,010` | `134,476` | `-0.00447` | `48` | `0` | `-0.00650` | `0.02814` | `4.4694` | `40.2` |
+| `1/160` | `131,072` | `86,638` | `53,072` | `+0.00869` | `88` | `0` | `-0.00383` | `0.28093` | `4.4975` | `58.5` |
+| `5/160` | `655,360` | `219,920` | `170,963` | `+0.00944` | `106` | `0` | `-0.00253` | `0.52502` | `4.4562` | `58.5` |
+| `10/160` | `1,310,720` | `221,973` | `170,991` | `+0.01630` | `228` | `0` | `-0.00251` | `0.83298` | `4.4053` | `58.5` |
+| `15/160` | `1,966,080` | `237,788` | `184,298` | `+0.02621` | `260` | `0` | `-0.00296` | `0.95520` | `4.2910` | `58.5` |
+| `20/160` | `2,621,440` | `239,915` | `186,041` | `+0.03920` | `302` | `0` | `-0.00306` | `1.00696` | `4.1068` | `58.5` |
+| `25/160` | `3,276,800` | `245,119` | `187,922` | `+0.07133` | `403` | `0` | `-0.00216` | `1.98652` | `3.8965` | `58.5` |
+| `30/160` | `3,932,160` | `239,852` | `185,778` | `+0.12643` | `699` | `0` | `-0.00186` | `3.17364` | `3.7572` | `58.5` |
+| `40/160` | `5,242,880` | `231,798` | `180,371` | `+0.18222` | `970` | `0` | `-0.00180` | `1.57204` | `3.5728` | `58.5` |
+| `50/160` | `6,553,600` | `237,035` | `183,990` | `+0.22169` | `1,028` | `0` | `-0.00249` | `0.66103` | `3.3786` | `58.5` |
+| `60/160` | `7,864,320` | `229,129` | `177,777` | `+0.24034` | `1,118` | `0` | `-0.00197` | `0.40869` | `3.2600` | `58.5` |
+| `70/160` | `9,175,040` | `231,677` | `179,619` | `+0.25118` | `1,061` | `0` | `-0.00164` | `0.27451` | `3.1748` | `58.5` |
+| `80/160` | `10,485,760` | `245,478` | `189,948` | `+0.25666` | `1,113` | `0` | `-0.00184` | `0.19503` | `3.1292` | `58.5` |
+| `90/160` | `11,796,480` | `236,246` | `182,668` | `+0.26459` | `1,089` | `0` | `-0.00175` | `0.13362` | `3.0440` | `58.5` |
+| `100/160` | `13,107,200` | `235,112` | `180,386` | `+0.26769` | `1,069` | `0` | `-0.00152` | `0.11423` | `2.8446` | `58.5` |
+| `110/160` | `14,417,920` | `235,964` | `183,973` | `+0.26973` | `1,133` | `0` | `-0.00066` | `0.10522` | `2.6893` | `58.5` |
+| `120/160` | `15,728,640` | `232,838` | `180,598` | `+0.27213` | `1,163` | `0` | `-0.00119` | `0.07503` | `2.5959` | `58.5` |
+| `130/160` | `17,039,360` | `241,790` | `186,702` | `+0.27652` | `1,204` | `0` | `-0.00108` | `0.05246` | `2.5121` | `58.5` |
+| `140/160` | `18,350,080` | `201,249` | `160,769` | `+0.27746` | `1,257` | `0` | `-0.00132` | `0.05320` | `2.4908` | `58.5` |
+| `146/160` | `19,136,512` | `227,118` | `175,080` | `+0.27831` | **`1,331`** | `0` | `-0.00098` | `0.05080` | `2.4830` | `58.5` |
+| `150/160` | `19,660,800` | `215,097` | `167,490` | `+0.27832` | `1,298` | `0` | `-0.00127` | `0.04206` | `2.4662` | `58.5` |
+| `154/160` | `20,185,088` | `231,243` | `179,094` | **`+0.28072`** | `1,284` | `0` | `+0.00134` | **`0.03335`** | `2.4735` | `58.5` |
+| `160/160` | `20,971,520` | `231,069` | `179,851` | `+0.27981` | `1,247` | `0` | `-0.00162` | `0.04189` | `2.4408` | `58.5` |
 
-### `1v1` run (`--mode 1v1 --num-envs 1024 --rollout-steps 32 --total-steps 524288`)
+**Learning progression summary:**
+- **`mean_reward`:** `+0.00869` (update 1) to **`+0.28072`** (peak at update 154, `+0.27981` at update 160 — **32x** improvement).
+- **`touches` per rollout:** `88` (update 1) to **`1,331`** (peak at update 146, `1,247` at update 160 — **15x** increase in ball hits).
+- **Policy & value convergence:** Policy entropy decreased smoothly from `4.4975` to `2.4408`, value loss converged from `0.28–3.17` down to `0.033–0.042`, and VRAM stayed flat at `58.5 MiB` across all 160 updates with zero `NaN`/`Inf`.
 
-Command:
-
-```powershell
-.\.venv\Scripts\python.exe examples/train_ppo_gpu.py --mode 1v1 --num-envs 1024 --rollout-steps 32 --total-steps 524288
-```
-
-| Update | Global Steps | `sps_env` (agent/s) | `sps_train` (agent/s) | Mean Reward | Touches | Goals | Policy Loss | Value Loss | Entropy | VRAM (MiB) |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `1/8` | `65,536` | `50,399` | `28,693` | `+0.02024` | `0` | `0` | `-0.01029` | `0.02701` | `4.4928` | `46.3` |
-| `2/8` | `131,072` | `451,440` | `131,909` | `+0.00933` | `88` | `0` | `-0.00622` | `0.05628` | `4.4892` | `46.3` |
-| `3/8` | `196,608` | `452,349` | `135,394` | `-0.01150` | `55` | `0` | `-0.00745` | `0.05642` | `4.4844` | `46.3` |
-| `4/8` | `262,144` | `422,767` | `128,074` | `-0.00668` | `15` | `0` | `-0.00780` | `0.03204` | `4.4765` | `46.3` |
-| `5/8` | `327,680` | `434,753` | `132,077` | `-0.00312` | `25` | `0` | `-0.00734` | `0.03000` | `4.4685` | `46.3` |
-| `6/8` | `393,216` | `471,168` | `137,883` | `-0.00224` | `38` | `0` | `-0.00778` | `0.02749` | `4.4608` | `46.3` |
-| `7/8` | `458,752` | `438,456` | `134,176` | `-0.00108` | `123` | `0` | `-0.00725` | `0.03119` | `4.4533` | `46.3` |
-| `8/8` | `524,288` | `431,403` | `132,724` | `-0.00038` | `36` | `0` | `-0.00855` | `0.02470` | `4.4461` | `46.3` |
+> **Upstream `rocketsim-cuda 0.1.8` Physics Note (`goals=0` Root Cause):**
+> Direct inspection of `RocketSim/include/rocketsim_cuda/physics/arena_sdf.cuh` (lines 77–135) and `contact_solver.cuh` (lines 407–420) plus live GPU ball-launch verification confirms why `goals=0` occurs from interior play in `rocketsim-cuda 0.1.8`: `arena_sdf_and_normal` only enters the goal-cavity branch when `y_abs >= SDF_ARENA_EXTENT_Y` (`5120.0`), while `resolve_ball_arena_collision` triggers whenever `dist < ball_radius` (`92.75`), which occurs at `y_abs = 5120.0 - 92.75 = 5027.25` against the `arena_sdf_2d_wall` back wall (`d_back = 5120 - y_abs`). Because `rlgym-cuda` does not modify or recompile `RocketSim`, interior shots bounce at `y_abs ~ 5024` and `is_goal` triggers only when the ball is placed past `|y| > 5215.5`.
 
 ---
 
-## `RocketSimVisRenderer` UDP JSON schema
+## Phase 2 Historical Reference (`v0.1.0`)
 
-`RocketSimVisRenderer` (`src/rlgym_cuda/renderers/rocketsimvis_renderer.py`) slices only the single arena at `env_idx` from GPU VRAM to host memory (leaving all `num_envs - 1` remaining arenas on `cuda:0`) and transmits a UTF-8 JSON packet over UDP (`socket.SOCK_DGRAM`) to `(host, port)` (default `127.0.0.1:9273`):
+For historical comparison, Phase 2 introduced packed 5-event `BatchedState` buffers, direct `SimContext` calls in `BatchedTransitionEngine`, and vectorized `DefaultObs`:
+
+- **Phase 2 Rollout Throughput (`num_envs=4096`, `tick_skip=8`, `steps=500`):**
+  - `1v1` (`obs_dim=85`): `1,000,529` -> `1,577,016` env/s (`+57.6%`)
+  - `2v2` (`obs_dim=127`): `967,963` -> `1,493,605` env/s (`+54.3%`)
+- **Phase 2 Profiler (`100` steps):**
+  - `1v1`: `539.269 ms` -> `351.301 ms` CPU (`-34.9%`); `440.103 ms` -> `279.330 ms` CUDA Events
+  - `2v2`: `582.745 ms` -> `381.695 ms` CPU (`-34.5%`); `413.289 ms` -> `291.066 ms` CUDA Events
+
+### `RocketSimVisRenderer` UDP JSON Schema
+
+`RocketSimVisRenderer` (`src/rlgym_cuda/renderers/rocketsimvis_renderer.py`) slices only `env_idx` from GPU VRAM to host memory and sends UTF-8 JSON over `socket.SOCK_DGRAM` to `(host, port)` (default `127.0.0.1:9273`):
 
 ```json
 {
@@ -166,20 +201,3 @@ Command:
   "boost_pad_states": [true, false]
 }
 ```
-
-Field notes:
-
-- `forward` and `up` are unit vectors derived from normalized `(w, x, y, z)` quaternions; both keys are omitted when `send_rotation=False`.
-- `boost_amount` is in `[0.0, 100.0]` directly from `car_obs[..., 13]`.
-- `boost_pad_states` contains `34` booleans reordered from RocketSim pad order into RLGym `BOOST_LOCATIONS` order via `BLUE_TO_RLGYM_PAD_ORDER`; omitted when `send_boost_pads=False`.
-
----
-
-## Phase 3 recommendations
-
-Because profiling confirms that `RLGymCudaEnv` is still CPU op-launch bound (`obs_builder`, `reward_fn`, and `auto_reset` together account for ~83% of CPU dispatch time), Phase 3 should target kernel fusion and launch-overhead elimination:
-
-1. **`torch.compile` for modular PyTorch components:** Compile `DefaultObs.build_obs`, `CombinedReward.get_rewards`, and `ActorCritic` forward passes (`mode="reduce-overhead"` or `"default"`) to fuse elementwise quaternion math, scaling, and reward reductions into a handful of Triton/Inductor kernels.
-2. **CUDA Graphs for static-shape rollout + PPO loops:** Because tensor shapes (`[N, C, obs_dim]`, `[N, C, 8]`) and `SimContext` buffer addresses (`data_ptr()`) are static across steps, capturing the PyTorch portions of `RLGymCudaEnv.step()` (or an entire `T`-step rollout + actor inference segment) into a CUDA Graph can eliminate Python/ATen CPU dispatch overhead almost entirely.
-3. **Reward-kernel consolidation:** In `CombinedReward` and individual rewards (`VelocityBallToGoalReward`, `VelocityPlayerToBallReward`, `TouchReward`, `GoalReward`), pre-combining static scalar weights or fusing vector norm/dot-product chains can further reduce `reward_fn` CPU launch overhead (`33.4%` of post-opt CPU time in `1v1`).
-4. **CI, multi-platform packaging, and PyPI release:** Add automated GitHub Actions GPU/lint/type-check workflows (`mypy`/`pyright`, `pytest`), publish `rlgym-cuda` wheels/sdists to PyPI with clean optional `[cuda]` dependency markers, and add `SharedInfoProvider` / `StateMutator` examples (such as weighted ball/car state setters and curriculum mutators).
