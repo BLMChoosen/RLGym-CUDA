@@ -255,6 +255,79 @@ class TestDefaultObsSymmetryAndFeatures:
         finally:
             engine.close()
 
+    def test_1v1_blue_orange_mirror_symmetry_and_opponent_frame(self) -> None:
+        from rlgym_cuda.api import BatchedTransitionEngine
+        from rlgym_cuda.obs_builders import DefaultObs
+
+        engine = BatchedTransitionEngine(num_envs=2, cars_per_env=2, team_size=1, device=CUDA_DEVICE)
+        try:
+            b0_pos = torch.tensor([950.0, -1750.0, 380.0], device=CUDA_DEVICE)
+            b0_vel = torch.tensor([600.0, 1300.0, -250.0], device=CUDA_DEVICE)
+            b0_ang = torch.tensor([1.2, -1.8, 0.9], device=CUDA_DEVICE)
+            b_quat = torch.tensor([1.0, 0.0, 0.0, 0.0], device=CUDA_DEVICE)
+
+            mirror = torch.tensor([-1.0, -1.0, 1.0], device=CUDA_DEVICE)
+            ball_states = torch.zeros((2, 13), dtype=torch.float32, device=CUDA_DEVICE)
+            ball_states[0] = torch.cat((b0_pos, b0_vel, b_quat, b0_ang))
+            ball_states[1] = torch.cat((b0_pos * mirror, b0_vel * mirror, _mirror_quat_z_pi(b_quat), b0_ang * mirror))
+            engine.set_ball_state(ball_states)
+
+            raw_quats = torch.tensor(
+                [
+                    [0.85, 0.25, -0.35, 0.30],
+                    [0.55, -0.45, 0.25, 0.65],
+                ],
+                dtype=torch.float32,
+                device=CUDA_DEVICE,
+            )
+            raw_quats = raw_quats / raw_quats.norm(dim=-1, keepdim=True)
+
+            c0_pos = torch.tensor([[-1400.0, -2200.0, 150.0], [1650.0, 1850.0, 290.0]], device=CUDA_DEVICE)
+            c0_vel = torch.tensor([[820.0, 1100.0, 120.0], [-760.0, -1450.0, -180.0]], device=CUDA_DEVICE)
+            c0_ang = torch.tensor([[1.3, -0.7, 2.1], [-1.5, 0.6, -2.4]], device=CUDA_DEVICE)
+            c0_boost = torch.tensor([24.0, 77.0], dtype=torch.float32, device=CUDA_DEVICE)
+
+            car_states = torch.zeros((2, 2, 14), dtype=torch.float32, device=CUDA_DEVICE)
+            for c in range(2):
+                car_states[0, c] = torch.cat((c0_pos[c], c0_vel[c], raw_quats[c], c0_ang[c], c0_boost[c : c + 1]))
+            for dst_c, src_c in enumerate((1, 0)):
+                car_states[1, dst_c] = torch.cat(
+                    (
+                        c0_pos[src_c] * mirror,
+                        c0_vel[src_c] * mirror,
+                        _mirror_quat_z_pi(raw_quats[src_c]),
+                        c0_ang[src_c] * mirror,
+                        c0_boost[src_c : src_c + 1],
+                    )
+                )
+            engine.set_car_state(car_states)
+
+            perm = torch.tensor(ROCKETSIM_PAD_INV_PERM, dtype=torch.long, device=CUDA_DEVICE)
+            pad_cd = torch.zeros((2, 34), dtype=torch.float32, device=CUDA_DEVICE)
+            pad_cd[0] = torch.linspace(0.2, 9.8, steps=34, dtype=torch.float32, device=CUDA_DEVICE)
+            pad_cd[1, perm] = pad_cd[0]
+            engine.set_pad_state(pad_is_active=(pad_cd == 0.0).to(torch.uint8), pad_cooldown=pad_cd)
+
+            engine.state.refresh(engine.sim_env.get_car_observations(), engine.sim_env.get_info(), compute_deltas=False)
+
+            obs_builder = DefaultObs(zero_padding=None, device=CUDA_DEVICE)
+            obs_builder.reset(engine.state, {})
+            obs = obs_builder.build_obs(engine.state, {})
+
+            assert obs.shape == (2, 2, 85)
+            assert torch.isfinite(obs).all()
+            assert torch.allclose(obs[0, 0], obs[1, 1], atol=1e-5)
+            assert torch.allclose(obs[0, 1], obs[1, 0], atol=1e-5)
+
+            # Verify Blue car 0's opponent slot [64:85] holds Orange car 1 in Blue (un-inverted) frame,
+            # while Orange car 1's opponent slot [64:85] holds Blue car 0 in Orange (x,y-inverted) frame.
+            assert torch.allclose(obs[0, 0, 64:67], c0_pos[1] / 2300.0, atol=1e-5)
+            assert torch.allclose(obs[0, 1, 64:67], (c0_pos[0] * mirror) / 2300.0, atol=1e-5)
+            assert torch.allclose(obs[0, 0, 73:76], c0_vel[1] / 2300.0, atol=1e-5)
+            assert torch.allclose(obs[0, 1, 73:76], (c0_vel[0] * mirror) / 2300.0, atol=1e-5)
+        finally:
+            engine.close()
+
     def test_has_flip_polarity_on_live_flip(self) -> None:
         from rlgym_cuda import RLGymCudaEnv
         from rlgym_cuda.obs_builders import DefaultObs

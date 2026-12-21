@@ -123,8 +123,12 @@ class RLGymCudaEnv(
         self.reward_fn.reset(state, self.shared_info)
 
         self._terminal_snapshots: Optional[Dict[str, torch.Tensor]] = None
+        self._delta_snapshot: Optional[torch.Tensor] = None
         if self.auto_reset:
             dev = state.device
+            self._delta_snapshot = torch.empty(
+                (5, self.num_envs, self.cars_per_env), dtype=torch.int64, device=dev
+            )
             self._terminal_snapshots = {
                 "is_goal": torch.empty_like(state.is_goal),
                 "scoring_team": torch.empty_like(state.scoring_team),
@@ -133,11 +137,11 @@ class RLGymCudaEnv(
                 "ball": torch.empty((self.num_envs, 13), dtype=torch.float32, device=dev),
                 "pad_is_active": torch.empty_like(state.pad_is_active),
                 "pad_cooldown": torch.empty_like(state.pad_cooldown),
-                "delta_touches": torch.empty_like(state.delta_touches),
-                "delta_shots": torch.empty_like(state.delta_shots),
-                "delta_saves": torch.empty_like(state.delta_saves),
-                "delta_goals": torch.empty_like(state.delta_goals),
-                "delta_assists": torch.empty_like(state.delta_assists),
+                "delta_touches": self._delta_snapshot[0],
+                "delta_shots": self._delta_snapshot[1],
+                "delta_saves": self._delta_snapshot[2],
+                "delta_goals": self._delta_snapshot[3],
+                "delta_assists": self._delta_snapshot[4],
                 "done_mask": torch.empty((self.num_envs,), dtype=torch.bool, device=dev),
             }
 
@@ -235,11 +239,14 @@ class RLGymCudaEnv(
         snap["ball"].copy_(state.ball_obs)
         snap["pad_is_active"].copy_(state.pad_is_active)
         snap["pad_cooldown"].copy_(state.pad_cooldown)
-        snap["delta_touches"].copy_(state.delta_touches)
-        snap["delta_shots"].copy_(state.delta_shots)
-        snap["delta_saves"].copy_(state.delta_saves)
-        snap["delta_goals"].copy_(state.delta_goals)
-        snap["delta_assists"].copy_(state.delta_assists)
+        if self._delta_snapshot is not None and state._deltas_buf is not None:
+            self._delta_snapshot.copy_(state._deltas_buf)
+        else:
+            snap["delta_touches"].copy_(state.delta_touches)
+            snap["delta_shots"].copy_(state.delta_shots)
+            snap["delta_saves"].copy_(state.delta_saves)
+            snap["delta_goals"].copy_(state.delta_goals)
+            snap["delta_assists"].copy_(state.delta_assists)
         snap["done_mask"].copy_(done_mask)
         return {
             "is_goal": snap["is_goal"],

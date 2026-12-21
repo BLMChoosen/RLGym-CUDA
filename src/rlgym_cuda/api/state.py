@@ -75,18 +75,38 @@ class BatchedState:
     _scratch_total_goals: Optional[torch.Tensor] = field(default=None, repr=False)
     _scratch_total_assists: Optional[torch.Tensor] = field(default=None, repr=False)
 
+    _prev_totals: Optional[torch.Tensor] = field(default=None, repr=False)
+    _scratch_totals: Optional[torch.Tensor] = field(default=None, repr=False)
+    _deltas_buf: Optional[torch.Tensor] = field(default=None, repr=False)
+
     def __post_init__(self) -> None:
         shape = (self.num_envs, self.cars_per_env)
-        for name in _EVENT_NAMES:
-            prev_attr = f"_prev_total_{name}"
-            scratch_attr = f"_scratch_total_{name}"
-            total_tensor: torch.Tensor = getattr(self, f"total_{name}")
-            if getattr(self, prev_attr) is None:
-                buf = torch.empty(shape, dtype=torch.int64, device=self.device)
-                buf.copy_(total_tensor)
-                setattr(self, prev_attr, buf)
-            if getattr(self, scratch_attr) is None:
-                setattr(self, scratch_attr, torch.empty(shape, dtype=torch.int64, device=self.device))
+        if self._prev_totals is None and all(
+            getattr(self, f"_prev_total_{name}") is None for name in _EVENT_NAMES
+        ):
+            self._prev_totals = torch.empty((5, *shape), dtype=torch.int64, device=self.device)
+            self._copy_totals_into(self._prev_totals)
+            for idx, name in enumerate(_EVENT_NAMES):
+                setattr(self, f"_prev_total_{name}", self._prev_totals[idx])
+        else:
+            for name in _EVENT_NAMES:
+                prev_attr = f"_prev_total_{name}"
+                if getattr(self, prev_attr) is None:
+                    buf = torch.empty(shape, dtype=torch.int64, device=self.device)
+                    buf.copy_(getattr(self, f"total_{name}"))
+                    setattr(self, prev_attr, buf)
+
+        if self._scratch_totals is None and all(
+            getattr(self, f"_scratch_total_{name}") is None for name in _EVENT_NAMES
+        ):
+            self._scratch_totals = torch.empty((5, *shape), dtype=torch.int64, device=self.device)
+            for idx, name in enumerate(_EVENT_NAMES):
+                setattr(self, f"_scratch_total_{name}", self._scratch_totals[idx])
+        else:
+            for name in _EVENT_NAMES:
+                scratch_attr = f"_scratch_total_{name}"
+                if getattr(self, scratch_attr) is None:
+                    setattr(self, scratch_attr, torch.empty(shape, dtype=torch.int64, device=self.device))
 
     @classmethod
     def from_views(
@@ -98,15 +118,10 @@ class BatchedState:
         info: Dict[str, Any],
     ) -> "BatchedState":
         """Construct a :class:`BatchedState` from initial ``RocketSimBatchedEnv`` views."""
-        shape = (num_envs, cars_per_env)
         team_row = (torch.arange(cars_per_env, device=device, dtype=torch.uint8) % 2)
         team_ids = team_row.unsqueeze(0).expand(num_envs, cars_per_env).contiguous()
 
-        delta_touches = torch.zeros(shape, dtype=torch.int64, device=device)
-        delta_shots = torch.zeros(shape, dtype=torch.int64, device=device)
-        delta_saves = torch.zeros(shape, dtype=torch.int64, device=device)
-        delta_goals = torch.zeros(shape, dtype=torch.int64, device=device)
-        delta_assists = torch.zeros(shape, dtype=torch.int64, device=device)
+        deltas_buf = torch.zeros((5, num_envs, cars_per_env), dtype=torch.int64, device=device)
 
         return cls(
             num_envs=num_envs,
@@ -139,12 +154,13 @@ class BatchedState:
             total_saves=info["total_saves"],
             total_goals=info["total_goals"],
             total_assists=info["total_assists"],
-            delta_touches=delta_touches,
-            delta_shots=delta_shots,
-            delta_saves=delta_saves,
-            delta_goals=delta_goals,
-            delta_assists=delta_assists,
+            delta_touches=deltas_buf[0],
+            delta_shots=deltas_buf[1],
+            delta_saves=deltas_buf[2],
+            delta_goals=deltas_buf[3],
+            delta_assists=deltas_buf[4],
             team_ids=team_ids,
+            _deltas_buf=deltas_buf,
         )
 
     @property
@@ -192,8 +208,24 @@ class BatchedState:
         """Boolean flip availability ``[N, C]`` (``has_flipped == 0``)."""
         return self.has_flipped == 0
 
+    def _copy_totals_into(self, dst: torch.Tensor) -> None:
+        torch.stack(
+            (
+                self.total_touches,
+                self.total_shots,
+                self.total_saves,
+                self.total_goals,
+                self.total_assists,
+            ),
+            dim=0,
+            out=dst,
+        )
+
     def snapshot_totals(self) -> None:
         """Copy current cumulative ``total_*`` uint32 counters into int64 ``_prev_total_*`` buffers."""
+        if self._prev_totals is not None:
+            self._copy_totals_into(self._prev_totals)
+            return
         self._prev_total_touches.copy_(self.total_touches)  # type: ignore[union-attr]
         self._prev_total_shots.copy_(self.total_shots)  # type: ignore[union-attr]
         self._prev_total_saves.copy_(self.total_saves)  # type: ignore[union-attr]
@@ -207,12 +239,26 @@ class BatchedState:
         re-baselined; active arenas keep their current ``delta_*`` and ``_prev_total_*``.
         """
         if env_mask is None:
-            self.delta_touches.zero_()
-            self.delta_shots.zero_()
-            self.delta_saves.zero_()
-            self.delta_goals.zero_()
-            self.delta_assists.zero_()
+            if self._deltas_buf is not None:
+                self._deltas_buf.zero_()
+            else:
+                self.delta_touches.zero_()
+                self.delta_shots.zero_()
+                self.delta_saves.zero_()
+                self.delta_goals.zero_()
+                self.delta_assists.zero_()
             self.snapshot_totals()
+            return
+
+        if (
+            self._deltas_buf is not None
+            and self._prev_totals is not None
+            and self._scratch_totals is not None
+        ):
+            mask_3d = env_mask.view(1, self.num_envs, 1)
+            self._deltas_buf.masked_fill_(mask_3d, 0)
+            self._copy_totals_into(self._scratch_totals)
+            torch.where(mask_3d, self._scratch_totals, self._prev_totals, out=self._prev_totals)
             return
 
         mask_2d = env_mask.unsqueeze(1)
@@ -225,6 +271,25 @@ class BatchedState:
             delta.masked_fill_(mask_2d, 0)
             scratch.copy_(total)
             torch.where(mask_2d, scratch, prev, out=prev)
+
+    def update_deltas(self) -> None:
+        """Compute ``delta_* = total_* - _prev_total_*`` in place on GPU."""
+        if (
+            self._deltas_buf is not None
+            and self._prev_totals is not None
+            and self._scratch_totals is not None
+        ):
+            self._copy_totals_into(self._scratch_totals)
+            torch.sub(self._scratch_totals, self._prev_totals, out=self._deltas_buf)
+            return
+
+        for name in _EVENT_NAMES:
+            total: torch.Tensor = getattr(self, f"total_{name}")
+            prev: torch.Tensor = getattr(self, f"_prev_total_{name}")
+            scratch: torch.Tensor = getattr(self, f"_scratch_total_{name}")
+            delta: torch.Tensor = getattr(self, f"delta_{name}")
+            scratch.copy_(total)
+            torch.sub(scratch, prev, out=delta)
 
     def refresh(
         self,
@@ -264,13 +329,7 @@ class BatchedState:
         self.total_assists = info["total_assists"]
 
         if compute_deltas:
-            for name in _EVENT_NAMES:
-                total: torch.Tensor = getattr(self, f"total_{name}")
-                prev: torch.Tensor = getattr(self, f"_prev_total_{name}")
-                scratch: torch.Tensor = getattr(self, f"_scratch_total_{name}")
-                delta: torch.Tensor = getattr(self, f"delta_{name}")
-                scratch.copy_(total)
-                torch.sub(scratch, prev, out=delta)
+            self.update_deltas()
 
 
 __all__ = ["BatchedState"]

@@ -129,10 +129,20 @@ class BatchedTransitionEngine(TransitionEngine[int, BatchedState, torch.Tensor])
                 f"actions must have shape ({self._total_cars}, {NUM_ACTIONS}), got {tuple(actions.shape)}."
             )
 
-        actions_f32 = actions.to(dtype=torch.float32).contiguous()
+        actions_f32 = (
+            actions
+            if actions.dtype == torch.float32 and actions.is_contiguous()
+            else actions.to(dtype=torch.float32).contiguous()
+        )
         self._state.snapshot_totals()
-        car_obs, _, _, _, info = sim_env.step(actions_f32)
-        self._state.refresh(car_obs, info, compute_deltas=True)
+        sim = getattr(sim_env, "sim", None)
+        if type(sim_env) is RocketSimBatchedEnv and sim is not None:
+            for _ in range(self._tick_skip):
+                sim.step_actions(actions_f32)
+            self._state.update_deltas()
+        else:
+            car_obs, _, _, _, info = sim_env.step(actions_f32)
+            self._state.refresh(car_obs, info, compute_deltas=True)
         return self._state
 
     def reset(self, shared_info: Dict[str, Any]) -> BatchedState:
@@ -154,11 +164,15 @@ class BatchedTransitionEngine(TransitionEngine[int, BatchedState, torch.Tensor])
             raise ValueError(f"env_mask must have shape ({self._num_envs},), got {tuple(env_mask.shape)}.")
 
         mask_u8 = env_mask.to(dtype=torch.uint8).contiguous()
-        mask_bool = env_mask.to(dtype=torch.bool)
+        mask_bool = env_mask if env_mask.dtype == torch.bool else env_mask.to(dtype=torch.bool)
 
-        car_obs = sim_env.reset_masked(mask_u8)
-        info = sim_env.get_info()
-        self._state.refresh(car_obs, info, compute_deltas=False)
+        sim = getattr(sim_env, "sim", None)
+        if type(sim_env) is RocketSimBatchedEnv and sim is not None:
+            sim.reset_masked(mask_u8)
+        else:
+            car_obs = sim_env.reset_masked(mask_u8)
+            info = sim_env.get_info()
+            self._state.refresh(car_obs, info, compute_deltas=False)
         self._state.reset_deltas(env_mask=mask_bool)
         return self._state
 
