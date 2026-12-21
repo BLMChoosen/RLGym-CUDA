@@ -9,7 +9,7 @@ hot path.
 """
 
 from . import common_values
-from .action_parsers import ContinuousAction, LookupTableAction
+from .action_parsers import ContinuousAction, LookupTableAction, RepeatAction
 from .api import (
     ActionParser,
     BatchedState,
@@ -23,6 +23,7 @@ from .api import (
     TransitionEngine,
 )
 from .done_conditions import (
+    AllCondition,
     AnyCondition,
     GoalCondition,
     NoTouchTimeoutCondition,
@@ -30,11 +31,16 @@ from .done_conditions import (
 )
 from .env import RLGymCudaEnv
 from .obs_builders import DefaultObs
+from .renderers import RocketSimVisRenderer
 from .reward_functions import (
     AlignBallGoalReward,
+    ClipReward,
     CombinedReward,
+    DemoReward,
     EventReward,
+    FaceBallReward,
     GoalReward,
+    SaveBoostReward,
     TouchReward,
     VelocityBallToGoalReward,
     VelocityPlayerToBallReward,
@@ -47,14 +53,18 @@ __all__ = [
     "__version__",
     "ActionParser",
     "AlignBallGoalReward",
+    "AllCondition",
     "AnyCondition",
     "BatchedState",
     "BatchedTransitionEngine",
+    "ClipReward",
     "CombinedReward",
     "ContinuousAction",
     "DefaultObs",
+    "DemoReward",
     "DoneCondition",
     "EventReward",
+    "FaceBallReward",
     "GoalCondition",
     "GoalReward",
     "KickoffMutator",
@@ -64,7 +74,10 @@ __all__ = [
     "RLGymCudaEnv",
     "RandomStateMutator",
     "Renderer",
+    "RepeatAction",
     "RewardFunction",
+    "RocketSimVisRenderer",
+    "SaveBoostReward",
     "SharedInfoProvider",
     "StateMutator",
     "TimeoutCondition",
