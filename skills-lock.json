@@ -1,0 +1,103 @@
+{
+  "skills": {
+    "architecture-decision-records": {
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "computedHash": "91ce0d21af91eb510f2deabda57e95bb84584593a2e1ea8a873122d2a582357f",
+      "skillPath": "plugins/documentation-generation/skills/architecture-decision-records/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "architecture-patterns": {
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "computedHash": "bfd02e3b52c08838d3a93ac17def96318a41a00f77798f162bfb78669d38e713",
+      "skillPath": "plugins/backend-development/skills/architecture-patterns/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "cuda-python": {
+      "commit": "9ff0dca919ab638204b82ecafdfb011d075d10e5",
+      "computedHash": "6e1593796bd6a5e4ce46d895b22ecac9351291986d5a042d220c91767190e1ea",
+      "skillPath": "skills/cuda-python/SKILL.md",
+      "source": "NVIDIA/skills",
+      "sourceType": "github"
+    },
+    "document-public-apis": {
+      "commit": "010e007f61122d407d7b65a91e5018bde694ec51",
+      "computedHash": "86dcce8be61414d1fe8867b000fa42a7177b4fd69f3c727aa31068cc43faf56a",
+      "skillPath": ".agents/skills/document-public-apis/SKILL.md",
+      "source": "pytorch/pytorch",
+      "sourceType": "github"
+    },
+    "documentation": {
+      "commit": "cda82fc853026cda5cfac488ea6d931cf5c89859",
+      "computedHash": "d401429502dcfb37aadfbeddcc3577a9618c393555d305c56821800570dcd1ed",
+      "skillPath": "engineering/skills/documentation/SKILL.md",
+      "source": "anthropics/knowledge-work-plugins",
+      "sourceType": "github"
+    },
+    "profile-model": {
+      "commit": "15ea40020f7ab0ad6645f78dca3b5634383e93c9",
+      "computedHash": "83c8ad9b85ba24a436f2e4595c252f1ae82510cf43c32e63db00bc59aee56755",
+      "skillPath": "skills/profile-model/SKILL.md",
+      "source": "meta-pytorch/skills",
+      "sourceType": "github"
+    },
+    "pufferlib": {
+      "commit": "3a8472fa2cf869ed66292ca31a2a81bd18af1366",
+      "computedHash": "2796d4706be304f3c0b18e392ffac59213bacfc03548ec35287f39e632c89f1f",
+      "skillPath": "cli-tool/components/skills/scientific/pufferlib/SKILL.md",
+      "source": "davila7/claude-code-templates",
+      "sourceType": "github"
+    },
+    "python-packaging": {
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "computedHash": "4e9803c12a046de6aebda1ce337779affb69fb9cc9233fee8c944c3659ae2b0a",
+      "skillPath": "plugins/python-development/skills/python-packaging/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "python-performance-optimization": {
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "computedHash": "81a1369058d4089e208104bbfc384cd73eb6b62d654bda87cf33cb97ea296ccd",
+      "skillPath": "plugins/python-development/skills/python-performance-optimization/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "python-testing-patterns": {
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "computedHash": "8113c05a831d4872c9294b0df26a335c09af423ee2e23d8b9b6817b300d96796",
+      "skillPath": "plugins/python-development/skills/python-testing-patterns/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "python-type-safety": {
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "computedHash": "f993e4c721397568ebfa3f40693c768470c10bf5966fc0aa071925eaa3b61918",
+      "skillPath": "plugins/python-development/skills/python-type-safety/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    },
+    "pytorch-patterns": {
+      "commit": "58749dcbb288910eafe63fe521fe4180beb05596",
+      "computedHash": "27f10c0703d3673e050b2200d12aafdc1542352a13d5a2ba6511a7fd31e370fd",
+      "skillPath": "skills/pytorch-patterns/SKILL.md",
+      "source": "affaan-m/ECC",
+      "sourceType": "github"
+    },
+    "stable-baselines3": {
+      "commit": "157fc7be3a4b6784821be0b58fa19d69b26990e0",
+      "computedHash": "1a8e769dfd2eef366b3d9985d829ec0bfe2e31fc95502893729c3a4e26219930",
+      "skillPath": "skills/stable-baselines3/SKILL.md",
+      "source": "K-Dense-AI/scientific-agent-skills",
+      "sourceType": "github"
+    },
+    "technical-documentation": {
+      "commit": "a060189f9381540537d899f44761ed08e5e7fa53",
+      "computedHash": "f7a22ff108d1b2df3b04e318085cfd659cba1b8571e833149ddfbbc56805f56e",
+      "skillPath": "technical-documentation/SKILL.md",
+      "source": "wondelai/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

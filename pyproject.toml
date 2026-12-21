@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rlgym-cuda"
+version = "0.1.0"
+description = "Zero-copy GPU/CUDA modular RLGym v2 environment built on rocketsim-cuda and PyTorch"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "RLGym-CUDA Contributors" }
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Environment :: GPU :: NVIDIA CUDA",
+]
+dependencies = [
+    "rlgym-api>=2.0.0",
+]
+
+[project.optional-dependencies]
+cuda = [
+    "torch>=2.0",
+    "rocketsim-cuda>=0.1.8",
+]
+test = [
+    "pytest>=7.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/BLMChoosen/RLGym-CUDA"
+Repository = "https://github.com/BLMChoosen/RLGym-CUDA"
+Issues = "https://github.com/BLMChoosen/RLGym-CUDA/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
