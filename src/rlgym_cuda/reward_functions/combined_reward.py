@@ -39,6 +39,9 @@ class CombinedReward(RewardFunction[Any, BatchedState, torch.Tensor]):
             reward_fns
         )
         self.weights: Tuple[float, ...] = tuple(weights)
+        self._active_rewards: Tuple[
+            Tuple[RewardFunction[Any, BatchedState, torch.Tensor], float], ...
+        ] = tuple((fn, w) for fn, w in zip(self.reward_fns, self.weights) if w != 0.0)
 
     def reset(
         self,
@@ -56,16 +59,31 @@ class CombinedReward(RewardFunction[Any, BatchedState, torch.Tensor]):
         is_truncated: torch.Tensor,
         shared_info: Dict[str, Any],
     ) -> torch.Tensor:
-        total = torch.zeros(
-            (state.num_envs, state.cars_per_env),
-            dtype=torch.float32,
-            device=state.device,
-        )
-        for reward_fn, weight in zip(self.reward_fns, self.weights):
-            if weight == 0.0:
-                continue
+        num_active = len(self._active_rewards)
+        if num_active == 0:
+            return torch.zeros(
+                (state.num_envs, state.cars_per_env),
+                dtype=torch.float32,
+                device=state.device,
+            )
+
+        first_fn, first_w = self._active_rewards[0]
+        r0 = first_fn.get_rewards(state, is_terminated, is_truncated, shared_info)
+        if r0.dtype != torch.float32:
+            r0 = r0.to(dtype=torch.float32)
+
+        if num_active == 1:
+            return r0 if first_w == 1.0 else r0 * first_w
+
+        total = r0.clone() if first_w == 1.0 else r0 * first_w
+        for reward_fn, weight in self._active_rewards[1:]:
             r = reward_fn.get_rewards(state, is_terminated, is_truncated, shared_info)
-            total = total + r.to(dtype=torch.float32) * weight
+            if r.dtype != torch.float32:
+                r = r.to(dtype=torch.float32)
+            if weight == 1.0:
+                total.add_(r)
+            else:
+                total.add_(r, alpha=weight)
         return total
 
 

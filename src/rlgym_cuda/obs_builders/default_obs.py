@@ -100,10 +100,10 @@ class DefaultObs(ObsBuilder[int, torch.Tensor, BatchedState, Tuple[str, int]]):
         self._orange_car_scale_inv: Optional[torch.Tensor] = None
         self._self_indices: Optional[torch.Tensor] = None
         self._other_indices: Optional[torch.Tensor] = None
-        self._ally_indices: Optional[torch.Tensor] = None
-        self._ally_mask: Optional[torch.Tensor] = None
-        self._opp_indices: Optional[torch.Tensor] = None
-        self._opp_mask: Optional[torch.Tensor] = None
+        self._other_scale_inv: Optional[torch.Tensor] = None
+        self._other_1v1_scale_inv: Optional[torch.Tensor] = None
+        self._padded_other_indices: Optional[torch.Tensor] = None
+        self._padded_other_scale_inv: Optional[torch.Tensor] = None
 
         if cars_per_env is not None:
             self._validate_team_capacity(cars_per_env)
@@ -180,26 +180,43 @@ class DefaultObs(ObsBuilder[int, torch.Tensor, BatchedState, Tuple[str, int]]):
         self._self_car_inv_mask = torch.stack(self_inv_rows, dim=0).unsqueeze(0)  # [1, C, 21]
         self._self_car_scale_inv = self._self_car_inv_mask * car_scale  # [1, C, 21]
         self._orange_car_scale_inv = car_inv_vec.view(1, 1, CAR_FEAT_DIM) * car_scale  # [1, 1, 21]
+        blue_scale_1d = car_scale.view(CAR_FEAT_DIM)
+        orange_scale_1d = self._orange_car_scale_inv.view(CAR_FEAT_DIM)
+        per_car_other_scale = torch.stack(
+            [orange_scale_1d if t == 1 else blue_scale_1d for t in car_teams],
+            dim=0,
+        )  # [C, 21]
 
         if self.zero_padding is None:
-            other_rows: List[List[int]] = []
-            for c in range(cars_per_env):
-                t_c = car_teams[c]
-                allies = [j for j in range(cars_per_env) if j != c and car_teams[j] == t_c]
-                opponents = [j for j in range(cars_per_env) if car_teams[j] != t_c]
-                other_rows.append(allies + opponents)
-            self._other_indices = torch.tensor(other_rows, dtype=torch.long, device=device)  # [C, C-1]
-            self._ally_indices = None
-            self._ally_mask = None
-            self._opp_indices = None
-            self._opp_mask = None
+            self._padded_other_indices = None
+            self._padded_other_scale_inv = None
+            if cars_per_env == 2:
+                self._other_indices = None
+                self._other_scale_inv = None
+                self._other_1v1_scale_inv = torch.stack(
+                    (blue_scale_1d, orange_scale_1d), dim=0
+                ).unsqueeze(0)  # [1, 2, 21]
+            elif cars_per_env > 2:
+                other_rows: List[List[int]] = []
+                for c in range(cars_per_env):
+                    t_c = car_teams[c]
+                    allies = [j for j in range(cars_per_env) if j != c and car_teams[j] == t_c]
+                    opponents = [j for j in range(cars_per_env) if car_teams[j] != t_c]
+                    other_rows.append(allies + opponents)
+                self._other_indices = torch.tensor(other_rows, dtype=torch.long, device=device)  # [C, C-1]
+                self._other_scale_inv = (
+                    per_car_other_scale.unsqueeze(1).unsqueeze(0).expand(1, cars_per_env, cars_per_env - 1, CAR_FEAT_DIM).contiguous()
+                )  # [1, C, C-1, 21]
+                self._other_1v1_scale_inv = None
+            else:
+                self._other_indices = None
+                self._other_scale_inv = None
+                self._other_1v1_scale_inv = None
         else:
             ally_slots = self.zero_padding - 1
             opp_slots = self.zero_padding
-            ally_idx_rows: List[List[int]] = []
-            ally_mask_rows: List[List[float]] = []
-            opp_idx_rows: List[List[int]] = []
-            opp_mask_rows: List[List[float]] = []
+            other_idx_rows: List[List[int]] = []
+            other_mask_rows: List[List[float]] = []
 
             for c in range(cars_per_env):
                 t_c = car_teams[c]
@@ -208,24 +225,21 @@ class DefaultObs(ObsBuilder[int, torch.Tensor, BatchedState, Tuple[str, int]]):
 
                 a_pad = ally_slots - len(allies)
                 o_pad = opp_slots - len(opponents)
-                ally_idx_rows.append(allies + [0] * a_pad)
-                ally_mask_rows.append([1.0] * len(allies) + [0.0] * a_pad)
-                opp_idx_rows.append(opponents + [0] * o_pad)
-                opp_mask_rows.append([1.0] * len(opponents) + [0.0] * o_pad)
+                other_idx_rows.append(allies + [0] * a_pad + opponents + [0] * o_pad)
+                other_mask_rows.append([1.0] * len(allies) + [0.0] * a_pad + [1.0] * len(opponents) + [0.0] * o_pad)
 
             self._other_indices = None
-            self._ally_indices = torch.tensor(ally_idx_rows, dtype=torch.long, device=device)  # [C, P-1]
-            self._ally_mask = (
-                torch.tensor(ally_mask_rows, dtype=torch.float32, device=device)
+            self._other_scale_inv = None
+            self._other_1v1_scale_inv = None
+            self._padded_other_indices = torch.tensor(other_idx_rows, dtype=torch.long, device=device)  # [C, 2*P-1]
+            other_mask = (
+                torch.tensor(other_mask_rows, dtype=torch.float32, device=device)
                 .unsqueeze(0)
                 .unsqueeze(-1)
-            )  # [1, C, P-1, 1]
-            self._opp_indices = torch.tensor(opp_idx_rows, dtype=torch.long, device=device)  # [C, P]
-            self._opp_mask = (
-                torch.tensor(opp_mask_rows, dtype=torch.float32, device=device)
-                .unsqueeze(0)
-                .unsqueeze(-1)
-            )  # [1, C, P, 1]
+            )  # [1, C, 2*P-1, 1]
+            self._padded_other_scale_inv = (
+                other_mask * per_car_other_scale.view(1, cars_per_env, 1, CAR_FEAT_DIM)
+            ).contiguous()  # [1, C, 2*P-1, 21]
 
     def get_obs_space(self, agent: int = 0) -> Tuple[str, int]:
         """Return ``("real", obs_dim)`` or ``("real", -1)`` if dynamic size is unknown."""
@@ -244,18 +258,18 @@ class DefaultObs(ObsBuilder[int, torch.Tensor, BatchedState, Tuple[str, int]]):
         """Cache static car-topology index/mask tensors on ``initial_state.device``."""
         self._ensure_topology(initial_state.cars_per_env, initial_state.device)
 
-    def build_obs(self, state: BatchedState, shared_info: Dict[str, Any]) -> torch.Tensor:
-        """Build ``float32[N, C, obs_dim]`` ego-centric observations on ``state.device``."""
+    def _build_obs_impl(
+        self,
+        state: BatchedState,
+        out: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
         n = state.num_envs
         c = state.cars_per_env
         self._ensure_topology(c, state.device)
 
         assert self._pad_order_per_car is not None
-        assert self._car_teams is not None
         assert self._ball_scale_inv is not None
-        assert self._car_scale is not None
         assert self._self_car_scale_inv is not None
-        assert self._orange_car_scale_inv is not None
 
         # 1. Ball [N, C, 9] (scaled & ego-team inverted)
         ball_raw = torch.cat((state.ball_obs[..., 0:6], state.ball_obs[..., 10:13]), dim=-1)
@@ -267,17 +281,17 @@ class DefaultObs(ObsBuilder[int, torch.Tensor, BatchedState, Tuple[str, int]]):
 
         # 3. Per-car 21-dim features in Blue (world) frame [N, C, 21]
         quat = state.car_quat
-        w, x, y, z = quat.unbind(dim=-1)
-        x2, y2, z2 = (quat[..., 1:4] * 2.0).unbind(dim=-1)
-        xx2 = x * x2
-        yy2 = y * y2
-        zz2 = z * z2
+        q_xyz = quat[..., 1:4]
+        q2 = q_xyz * 2.0
+        diag = q_xyz * q2
+        w_q2 = quat[..., 0:1] * q2
+        x, y, z = q_xyz.unbind(dim=-1)
+        x2, y2, z2 = q2.unbind(dim=-1)
+        xx2, yy2, zz2 = diag.unbind(dim=-1)
+        wx2, wy2, wz2 = w_q2.unbind(dim=-1)
         xy2 = x * y2
         xz2 = x * z2
         yz2 = y * z2
-        wx2 = w * x2
-        wy2 = w * y2
-        wz2 = w * z2
 
         forward_up = torch.stack(
             (
@@ -316,42 +330,42 @@ class DefaultObs(ObsBuilder[int, torch.Tensor, BatchedState, Tuple[str, int]]):
 
         self_obs = cars_raw * self._self_car_scale_inv  # [N, C, 21]
 
-        # If C == 1 and zero_padding is None, there are no allies or opponents to gather.
         if self.zero_padding is None:
             if c == 1:
-                return torch.cat((ball_obs, pads_obs, self_obs), dim=-1)
+                parts: Tuple[torch.Tensor, ...] = (ball_obs, pads_obs, self_obs)
+            elif c == 2:
+                assert self._other_1v1_scale_inv is not None
+                others_flat = cars_raw.flip(1) * self._other_1v1_scale_inv
+                parts = (ball_obs, pads_obs, self_obs, others_flat)
+            else:
+                assert self._other_indices is not None and self._other_scale_inv is not None
+                others_flat = (cars_raw[:, self._other_indices, :] * self._other_scale_inv).reshape(
+                    n, c, (c - 1) * CAR_FEAT_DIM
+                )
+                parts = (ball_obs, pads_obs, self_obs, others_flat)
+        else:
+            assert self._padded_other_indices is not None and self._padded_other_scale_inv is not None
+            others_flat = (
+                cars_raw[:, self._padded_other_indices, :] * self._padded_other_scale_inv
+            ).reshape(n, c, (2 * self.zero_padding - 1) * CAR_FEAT_DIM)
+            parts = (ball_obs, pads_obs, self_obs, others_flat)
 
-            cars_blue = cars_raw * self._car_scale
-            cars_orange = cars_raw * self._orange_car_scale_inv
-            if c == 2:
-                # 1v1 fast path: Blue car 0 sees Orange car 1 in Blue frame;
-                # Orange car 1 sees Blue car 0 in Orange frame.
-                others_flat = torch.stack((cars_blue[:, 1, :], cars_orange[:, 0, :]), dim=1)
-                return torch.cat((ball_obs, pads_obs, self_obs, others_flat), dim=-1)
+        if out is None:
+            return torch.cat(parts, dim=-1)
+        return torch.cat(parts, dim=-1, out=out)
 
-            assert self._other_indices is not None
-            cars_by_team = torch.stack((cars_blue, cars_orange), dim=1)  # [N, 2, C, 21]
-            others = cars_by_team[:, self._car_teams.unsqueeze(1), self._other_indices, :]  # [N, C, C-1, 21]
-            others_flat = others.reshape(n, c, (c - 1) * CAR_FEAT_DIM)
-            return torch.cat((ball_obs, pads_obs, self_obs, others_flat), dim=-1)
+    def build_obs(self, state: BatchedState, shared_info: Dict[str, Any]) -> torch.Tensor:
+        """Build ``float32[N, C, obs_dim]`` ego-centric observations on ``state.device``."""
+        return self._build_obs_impl(state, out=None)
 
-        assert self._ally_indices is not None and self._ally_mask is not None
-        assert self._opp_indices is not None and self._opp_mask is not None
-
-        cars_blue = cars_raw * self._car_scale
-        cars_orange = cars_raw * self._orange_car_scale_inv
-        cars_by_team = torch.stack((cars_blue, cars_orange), dim=1)  # [N, 2, C, 21]
-        team_idx = self._car_teams.unsqueeze(1)
-
-        opponents = cars_by_team[:, team_idx, self._opp_indices, :] * self._opp_mask
-        opponents_flat = opponents.reshape(n, c, self.zero_padding * CAR_FEAT_DIM)
-
-        if self.zero_padding > 1:
-            allies = cars_by_team[:, team_idx, self._ally_indices, :] * self._ally_mask
-            allies_flat = allies.reshape(n, c, (self.zero_padding - 1) * CAR_FEAT_DIM)
-            return torch.cat((ball_obs, pads_obs, self_obs, allies_flat, opponents_flat), dim=-1)
-
-        return torch.cat((ball_obs, pads_obs, self_obs, opponents_flat), dim=-1)
+    def build_obs_into(
+        self,
+        state: BatchedState,
+        shared_info: Dict[str, Any],
+        out: torch.Tensor,
+    ) -> torch.Tensor:
+        """Write ``float32[N, C, obs_dim]`` observations directly into pre-allocated ``out``."""
+        return self._build_obs_impl(state, out=out)
 
 
 __all__ = ["CAR_FEAT_DIM", "DefaultObs", "GLOBAL_FEAT_DIM"]

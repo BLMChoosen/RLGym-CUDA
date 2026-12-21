@@ -79,6 +79,7 @@ class BatchedTransitionEngine(TransitionEngine[int, BatchedState, torch.Tensor])
             car_obs=car_obs,
             info=info,
         )
+        self._mask_u8_buf = torch.empty((self._num_envs,), dtype=torch.uint8, device=self._device)
 
     @property
     def num_envs(self) -> int:
@@ -163,7 +164,11 @@ class BatchedTransitionEngine(TransitionEngine[int, BatchedState, torch.Tensor])
         if env_mask.shape != (self._num_envs,):
             raise ValueError(f"env_mask must have shape ({self._num_envs},), got {tuple(env_mask.shape)}.")
 
-        mask_u8 = env_mask.to(dtype=torch.uint8).contiguous()
+        if env_mask.dtype == torch.uint8 and env_mask.is_contiguous():
+            mask_u8 = env_mask
+        else:
+            self._mask_u8_buf.copy_(env_mask)
+            mask_u8 = self._mask_u8_buf
         mask_bool = env_mask if env_mask.dtype == torch.bool else env_mask.to(dtype=torch.bool)
 
         sim = getattr(sim_env, "sim", None)

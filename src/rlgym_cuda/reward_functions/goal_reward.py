@@ -20,12 +20,9 @@ class GoalReward(RewardFunction[Any, BatchedState, torch.Tensor]):
         is_truncated: torch.Tensor,
         shared_info: Dict[str, Any],
     ) -> torch.Tensor:
-        scored = state.is_goal.to(dtype=torch.bool).unsqueeze(1)
         same_team = state.team_ids == state.scoring_team.unsqueeze(1)
-        ones = torch.ones_like(same_team, dtype=torch.float32)
-        neg_ones = -ones
-        zeros = torch.zeros_like(ones)
-        return torch.where(scored, torch.where(same_team, ones, neg_ones), zeros)
+        rew = torch.where(same_team, 1.0, -1.0)
+        return rew.masked_fill_((state.is_goal == 0).unsqueeze(1), 0.0)
 
 
 __all__ = ["GoalReward"]

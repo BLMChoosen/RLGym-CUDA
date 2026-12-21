@@ -29,6 +29,53 @@ from .api.typing import (
 )
 
 
+def _needs_masked_reset(component: Any) -> bool:
+    """Return True unless ``component`` is a known built-in whose masked reset is a no-op."""
+    from .action_parsers.lookup_table_action import LookupTableAction
+    from .done_conditions.all_condition import AllCondition
+    from .done_conditions.any_condition import AnyCondition
+    from .done_conditions.goal_condition import GoalCondition
+    from .obs_builders.default_obs import DefaultObs
+    from .reward_functions.clip_reward import ClipReward
+    from .reward_functions.combined_reward import CombinedReward
+    from .reward_functions.velocity_rewards import VelocityBallToGoalReward
+
+    comp_type = type(component)
+    reset_fn = comp_type.reset
+
+    if comp_type is DefaultObs:
+        return reset_fn is not DefaultObs.reset
+    if comp_type is LookupTableAction:
+        return reset_fn is not LookupTableAction.reset
+    if comp_type is GoalCondition:
+        return reset_fn is not GoalCondition.reset
+    if comp_type is VelocityBallToGoalReward:
+        return reset_fn is not VelocityBallToGoalReward.reset
+    if isinstance(component, CombinedReward):
+        if reset_fn is not CombinedReward.reset:
+            return True
+        return any(_needs_masked_reset(fn) for fn in component.reward_fns)
+    if isinstance(component, ClipReward):
+        if reset_fn is not ClipReward.reset:
+            return True
+        return _needs_masked_reset(component.reward_fn)
+    if isinstance(component, AnyCondition):
+        if reset_fn is not AnyCondition.reset:
+            return True
+        return any(_needs_masked_reset(cond) for cond in component.conditions)
+    if isinstance(component, AllCondition):
+        if reset_fn is not AllCondition.reset:
+            return True
+        return any(_needs_masked_reset(cond) for cond in component.conditions)
+    if isinstance(component, ActionParser):
+        return reset_fn is not ActionParser.reset
+    if isinstance(component, DoneCondition):
+        return reset_fn is not DoneCondition.reset
+    if isinstance(component, RewardFunction):
+        return reset_fn is not RewardFunction.reset
+    return True
+
+
 class RLGymCudaEnv(
     Generic[AgentID, ObsType, ActionType, EngineActionType, RewardType, ObsSpaceType, ActionSpaceType]
 ):
@@ -124,6 +171,10 @@ class RLGymCudaEnv(
 
         self._terminal_snapshots: Optional[Dict[str, torch.Tensor]] = None
         self._delta_snapshot: Optional[torch.Tensor] = None
+        self._terminal_info_template: Optional[Dict[str, Any]] = None
+        self._false_mask: torch.Tensor = torch.zeros(
+            (self.num_envs,), dtype=torch.bool, device=state.device
+        )
         if self.auto_reset:
             dev = state.device
             self._delta_snapshot = torch.empty(
@@ -143,6 +194,27 @@ class RLGymCudaEnv(
                 "delta_goals": self._delta_snapshot[3],
                 "delta_assists": self._delta_snapshot[4],
                 "done_mask": torch.empty((self.num_envs,), dtype=torch.bool, device=dev),
+            }
+            self._terminal_info_template = {
+                "is_goal": self._terminal_snapshots["is_goal"],
+                "scoring_team": self._terminal_snapshots["scoring_team"],
+                "is_out_of_bounds": self._terminal_snapshots["is_out_of_bounds"],
+                "tick_count": self._terminal_snapshots["tick_count"],
+                "ball": self._terminal_snapshots["ball"],
+                "pad_is_active": self._terminal_snapshots["pad_is_active"],
+                "pad_cooldown": self._terminal_snapshots["pad_cooldown"],
+                "delta_touches": self._terminal_snapshots["delta_touches"],
+                "delta_shots": self._terminal_snapshots["delta_shots"],
+                "delta_saves": self._terminal_snapshots["delta_saves"],
+                "delta_goals": self._terminal_snapshots["delta_goals"],
+                "delta_assists": self._terminal_snapshots["delta_assists"],
+                "done_mask": self._terminal_snapshots["done_mask"],
+                "total_touches": state.total_touches,
+                "total_shots": state.total_shots,
+                "total_saves": state.total_saves,
+                "total_goals": state.total_goals,
+                "total_assists": state.total_assists,
+                "team_ids": state.team_ids,
             }
 
     @property
@@ -231,6 +303,7 @@ class RLGymCudaEnv(
 
     def _snapshot_terminal_info(self, state: BatchedState, done_mask: torch.Tensor) -> Dict[str, Any]:
         assert self._terminal_snapshots is not None
+        assert self._terminal_info_template is not None
         snap = self._terminal_snapshots
         snap["is_goal"].copy_(state.is_goal)
         snap["scoring_team"].copy_(state.scoring_team)
@@ -248,41 +321,28 @@ class RLGymCudaEnv(
             snap["delta_goals"].copy_(state.delta_goals)
             snap["delta_assists"].copy_(state.delta_assists)
         snap["done_mask"].copy_(done_mask)
-        return {
-            "is_goal": snap["is_goal"],
-            "scoring_team": snap["scoring_team"],
-            "is_out_of_bounds": snap["is_out_of_bounds"],
-            "tick_count": snap["tick_count"],
-            "ball": snap["ball"],
-            "pad_is_active": snap["pad_is_active"],
-            "pad_cooldown": snap["pad_cooldown"],
-            "delta_touches": snap["delta_touches"],
-            "delta_shots": snap["delta_shots"],
-            "delta_saves": snap["delta_saves"],
-            "delta_goals": snap["delta_goals"],
-            "delta_assists": snap["delta_assists"],
-            "done_mask": snap["done_mask"],
-            "total_touches": state.total_touches,
-            "total_shots": state.total_shots,
-            "total_saves": state.total_saves,
-            "total_goals": state.total_goals,
-            "total_assists": state.total_assists,
-            "team_ids": state.team_ids,
-        }
+        return self._terminal_info_template.copy()
 
-    def _apply_masked_reset(self, mask_bool: torch.Tensor) -> BatchedState:
-        state = self.transition_engine.reset_masked(mask_bool, self.shared_info)
+    def _reset_components_masked(self, mask_bool: torch.Tensor) -> None:
+        state = self.transition_engine.state
         if self.state_mutator.requires_custom_reset:
             self.state_mutator.apply(self.transition_engine, state, self.shared_info, env_mask=mask_bool)
         if self.shared_info_provider is not None:
             self.shared_info = self.shared_info_provider.set_state(state, self.shared_info, env_mask=mask_bool)
-        self.obs_builder.reset(state, self.shared_info, env_mask=mask_bool)
-        self.action_parser.reset(state, self.shared_info, env_mask=mask_bool)
-        if self.termination_cond is not None:
+        if _needs_masked_reset(self.obs_builder):
+            self.obs_builder.reset(state, self.shared_info, env_mask=mask_bool)
+        if _needs_masked_reset(self.action_parser):
+            self.action_parser.reset(state, self.shared_info, env_mask=mask_bool)
+        if self.termination_cond is not None and _needs_masked_reset(self.termination_cond):
             self.termination_cond.reset(state, self.shared_info, env_mask=mask_bool)
-        if self.truncation_cond is not None:
+        if self.truncation_cond is not None and _needs_masked_reset(self.truncation_cond):
             self.truncation_cond.reset(state, self.shared_info, env_mask=mask_bool)
-        self.reward_fn.reset(state, self.shared_info, env_mask=mask_bool)
+        if _needs_masked_reset(self.reward_fn):
+            self.reward_fn.reset(state, self.shared_info, env_mask=mask_bool)
+
+    def _apply_masked_reset(self, mask_bool: torch.Tensor) -> BatchedState:
+        state = self.transition_engine.reset_masked(mask_bool, self.shared_info)
+        self._reset_components_masked(mask_bool)
         return state
 
     def reset(self) -> Tuple[ObsType, Dict[str, Any]]:
@@ -331,12 +391,12 @@ class RLGymCudaEnv(
         terminated = (
             self.termination_cond.is_done(state, self.shared_info)
             if self.termination_cond is not None
-            else torch.zeros((self.num_envs,), dtype=torch.bool, device=self.device)
+            else self._false_mask
         )
         truncated = (
             self.truncation_cond.is_done(state, self.shared_info)
             if self.truncation_cond is not None
-            else torch.zeros((self.num_envs,), dtype=torch.bool, device=self.device)
+            else self._false_mask
         )
         reward = self.reward_fn.get_rewards(state, terminated, truncated, self.shared_info)
         done_mask = terminated | truncated
