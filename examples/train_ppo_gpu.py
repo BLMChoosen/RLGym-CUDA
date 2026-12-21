@@ -15,25 +15,32 @@ from __future__ import annotations
 
 import argparse
 import math
+from pathlib import Path
 import random
-from typing import Dict, Optional, Sequence, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
 from torch.distributions import Categorical
 
 from rlgym_cuda import (
+    AnyCondition,
     CombinedReward,
     DefaultObs,
     GoalCondition,
     GoalReward,
+    KickoffMutator,
     LookupTableAction,
+    NoTouchTimeoutCondition,
     RLGymCudaEnv,
+    RandomStateMutator,
+    RocketSimVisRenderer,
     TimeoutCondition,
     TouchReward,
     VelocityBallToGoalReward,
     VelocityPlayerToBallReward,
 )
+from rlgym_cuda.compile_utils import maybe_compile
 
 MODE_MAP: Dict[str, Tuple[int, int]] = {
     "1v0": (1, 1),
@@ -207,6 +214,96 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default="cuda:0",
         help="CUDA device for environment and PPO training (default: cuda:0).",
     )
+    parser.add_argument(
+        "--save-checkpoint",
+        type=str,
+        default=None,
+        help="Path to save final weights_only-compatible checkpoint (.pt).",
+    )
+    parser.add_argument(
+        "--resume",
+        type=str,
+        default=None,
+        help="Path to resume training from; --total-steps acts as cumulative target.",
+    )
+    parser.add_argument(
+        "--render-env",
+        type=int,
+        default=None,
+        help="Optional arena index [0, num_envs) to stream via RocketSimVisRenderer.",
+    )
+    parser.add_argument(
+        "--render-host",
+        type=str,
+        default="127.0.0.1",
+        help="UDP host for RocketSimVisRenderer (default: 127.0.0.1).",
+    )
+    parser.add_argument(
+        "--render-port",
+        type=int,
+        default=9273,
+        help="UDP port for RocketSimVisRenderer (default: 9273).",
+    )
+    parser.add_argument(
+        "--compile",
+        action="store_true",
+        help="Opt-in torch.compile via maybe_compile (falls back cleanly if Triton is absent).",
+    )
+    parser.add_argument(
+        "--compile-backend",
+        type=str,
+        default="inductor",
+        help="Backend passed to torch.compile when --compile is set (default: inductor).",
+    )
+    parser.add_argument(
+        "--timeout-seconds",
+        type=float,
+        default=300.0,
+        help="Episode timeout truncation in simulation seconds (default: 300.0).",
+    )
+    parser.add_argument(
+        "--no-touch-timeout",
+        type=float,
+        default=0.0,
+        help="Optional no-touch timeout truncation in seconds when > 0 (default: 0.0, disabled).",
+    )
+    parser.add_argument(
+        "--hidden-dim",
+        type=int,
+        default=256,
+        help="Hidden layer width for ActorCritic MLP (default: 256).",
+    )
+    parser.add_argument(
+        "--goal-weight",
+        type=float,
+        default=10.0,
+        help="CombinedReward weight for GoalReward (default: 10.0).",
+    )
+    parser.add_argument(
+        "--touch-weight",
+        type=float,
+        default=1.0,
+        help="CombinedReward weight for TouchReward (default: 1.0).",
+    )
+    parser.add_argument(
+        "--ball-goal-weight",
+        type=float,
+        default=0.5,
+        help="CombinedReward weight for VelocityBallToGoalReward (default: 0.5).",
+    )
+    parser.add_argument(
+        "--player-ball-weight",
+        type=float,
+        default=0.1,
+        help="CombinedReward weight for VelocityPlayerToBallReward (default: 0.1).",
+    )
+    parser.add_argument(
+        "--state-mutator",
+        type=str,
+        choices=("kickoff", "random"),
+        default="kickoff",
+        help="Initial/reset state mutator: 'kickoff' (default) or 'random' (RandomStateMutator).",
+    )
     return parser.parse_args(argv)
 
 
@@ -232,6 +329,54 @@ def _resolve_and_validate_args(args: argparse.Namespace) -> argparse.Namespace:
     vf_coef = float(args.vf_coef)
     max_grad_norm = float(args.max_grad_norm)
 
+    save_checkpoint_raw = getattr(args, "save_checkpoint", None)
+    save_checkpoint: Optional[str] = None
+    if save_checkpoint_raw is not None:
+        save_checkpoint = str(save_checkpoint_raw).strip()
+        if not save_checkpoint:
+            raise ValueError("--save-checkpoint must be a non-empty path when provided.")
+
+    resume_raw = getattr(args, "resume", None)
+    resume: Optional[str] = None
+    if resume_raw is not None:
+        resume = str(resume_raw).strip()
+        if not resume:
+            raise ValueError("--resume must be a non-empty path when provided.")
+
+    render_env_raw = getattr(args, "render_env", None)
+    render_env: Optional[int] = None
+    if render_env_raw is not None:
+        render_env = int(render_env_raw)
+        if not (0 <= render_env < num_envs):
+            raise ValueError(
+                f"--render-env must be in [0, {num_envs}), got {render_env}."
+            )
+
+    render_host = str(getattr(args, "render_host", "127.0.0.1")).strip()
+    if not render_host:
+        raise ValueError("--render-host must be a non-empty string.")
+    render_port = int(getattr(args, "render_port", 9273))
+    if not (1 <= render_port <= 65535):
+        raise ValueError(f"--render-port must be in [1, 65535], got {render_port}.")
+
+    compile_enabled = bool(getattr(args, "compile", False))
+    compile_backend = str(getattr(args, "compile_backend", "inductor")).strip()
+    if not compile_backend:
+        raise ValueError("--compile-backend must be a non-empty string.")
+
+    timeout_seconds = float(getattr(args, "timeout_seconds", 300.0))
+    no_touch_timeout = float(getattr(args, "no_touch_timeout", 0.0))
+    hidden_dim = int(getattr(args, "hidden_dim", 256))
+    goal_weight = float(getattr(args, "goal_weight", 10.0))
+    touch_weight = float(getattr(args, "touch_weight", 1.0))
+    ball_goal_weight = float(getattr(args, "ball_goal_weight", 0.5))
+    player_ball_weight = float(getattr(args, "player_ball_weight", 0.1))
+    state_mutator = str(getattr(args, "state_mutator", "kickoff")).strip()
+    if state_mutator not in ("kickoff", "random"):
+        raise ValueError(
+            f"--state-mutator must be 'kickoff' or 'random', got {state_mutator!r}."
+        )
+
     if num_envs < 1:
         raise ValueError(f"--num-envs must be >= 1, got {num_envs}.")
     if total_steps < 1:
@@ -244,6 +389,8 @@ def _resolve_and_validate_args(args: argparse.Namespace) -> argparse.Namespace:
         raise ValueError(f"--update-epochs must be >= 1, got {update_epochs}.")
     if minibatch_size < 1:
         raise ValueError(f"--minibatch-size must be >= 1, got {minibatch_size}.")
+    if hidden_dim < 1:
+        raise ValueError(f"--hidden-dim must be >= 1, got {hidden_dim}.")
     if not math.isfinite(lr) or lr <= 0.0:
         raise ValueError(f"--lr must be finite and > 0, got {lr}.")
     if not math.isfinite(gamma) or not (0.0 <= gamma <= 1.0):
@@ -258,6 +405,18 @@ def _resolve_and_validate_args(args: argparse.Namespace) -> argparse.Namespace:
         raise ValueError(f"--vf-coef must be finite and >= 0, got {vf_coef}.")
     if not math.isfinite(max_grad_norm) or max_grad_norm <= 0.0:
         raise ValueError(f"--max-grad-norm must be finite and > 0, got {max_grad_norm}.")
+    if not math.isfinite(timeout_seconds) or timeout_seconds < 0.0:
+        raise ValueError(f"--timeout-seconds must be finite and >= 0, got {timeout_seconds}.")
+    if not math.isfinite(no_touch_timeout) or no_touch_timeout < 0.0:
+        raise ValueError(f"--no-touch-timeout must be finite and >= 0, got {no_touch_timeout}.")
+    for name, val in (
+        ("--goal-weight", goal_weight),
+        ("--touch-weight", touch_weight),
+        ("--ball-goal-weight", ball_goal_weight),
+        ("--player-ball-weight", player_ball_weight),
+    ):
+        if not math.isfinite(val):
+            raise ValueError(f"{name} must be finite, got {val}.")
 
     return argparse.Namespace(
         mode=args.mode,
@@ -277,7 +436,81 @@ def _resolve_and_validate_args(args: argparse.Namespace) -> argparse.Namespace:
         minibatch_size=minibatch_size,
         max_grad_norm=max_grad_norm,
         device=args.device,
+        save_checkpoint=save_checkpoint,
+        resume=resume,
+        render_env=render_env,
+        render_host=render_host,
+        render_port=render_port,
+        compile=compile_enabled,
+        compile_backend=compile_backend,
+        timeout_seconds=timeout_seconds,
+        no_touch_timeout=no_touch_timeout,
+        hidden_dim=hidden_dim,
+        goal_weight=goal_weight,
+        touch_weight=touch_weight,
+        ball_goal_weight=ball_goal_weight,
+        player_ball_weight=player_ball_weight,
+        state_mutator=state_mutator,
     )
+
+
+def _load_and_validate_checkpoint(
+    resume_path: Path,
+    device: torch.device,
+    cfg: argparse.Namespace,
+    batch_size: int,
+) -> Dict[str, Any]:
+    """Load a ``weights_only=True`` checkpoint and validate compatibility before training."""
+    if not resume_path.is_file():
+        raise FileNotFoundError(f"Checkpoint file not found: {resume_path}")
+
+    ckpt = torch.load(resume_path, map_location=device, weights_only=True)
+    if not isinstance(ckpt, dict):
+        raise ValueError(f"Invalid checkpoint format in {resume_path}: expected dict.")
+
+    required_keys = {
+        "model_state_dict",
+        "optimizer_state_dict",
+        "update",
+        "global_steps",
+        "env_steps",
+        "total_touches",
+        "total_goals",
+        "config",
+    }
+    missing = required_keys - set(ckpt.keys())
+    if missing:
+        raise ValueError(f"Checkpoint {resume_path} missing required keys: {sorted(missing)}")
+
+    ckpt_cfg = ckpt["config"]
+    if not isinstance(ckpt_cfg, dict):
+        raise ValueError(f"Checkpoint {resume_path} 'config' must be a dict.")
+
+    ckpt_mode = ckpt_cfg.get("mode")
+    if ckpt_mode != cfg.mode:
+        raise ValueError(
+            f"Checkpoint mode mismatch: checkpoint has mode={ckpt_mode!r}, requested {cfg.mode!r}."
+        )
+
+    ckpt_hidden_dim = int(ckpt_cfg.get("hidden_dim", cfg.hidden_dim))
+    if ckpt_hidden_dim != cfg.hidden_dim:
+        raise ValueError(
+            f"Checkpoint hidden_dim mismatch: checkpoint has {ckpt_hidden_dim}, requested {cfg.hidden_dim}."
+        )
+
+    resumed_global_steps = int(ckpt["global_steps"])
+    if resumed_global_steps >= cfg.total_steps:
+        raise ValueError(
+            f"--total-steps ({cfg.total_steps}) must exceed resumed global_steps ({resumed_global_steps})."
+        )
+    remaining_steps = cfg.total_steps - resumed_global_steps
+    if remaining_steps < batch_size:
+        raise ValueError(
+            f"Remaining steps ({remaining_steps} = {cfg.total_steps} - {resumed_global_steps}) "
+            f"must be >= batch_size ({batch_size}) to execute at least one resumed update."
+        )
+
+    return ckpt
 
 
 def run_training(args: argparse.Namespace) -> Dict[str, float]:
@@ -302,34 +535,126 @@ def run_training(args: argparse.Namespace) -> Dict[str, float]:
     c = cars_per_env
     t = cfg.rollout_steps
     batch_size = n * c * t
-    num_updates = max(1, cfg.total_steps // batch_size)
     effective_minibatch_size = min(cfg.minibatch_size, batch_size)
 
-    env = RLGymCudaEnv(
-        num_envs=n,
-        team_size=team_size,
-        cars_per_env=c,
-        tick_skip=cfg.tick_skip,
-        obs_builder=DefaultObs(zero_padding=None, device=device),
-        action_parser=LookupTableAction(device=device),
-        reward_fn=CombinedReward(
-            (GoalReward(), 10.0),
-            (TouchReward(), 1.0),
-            (VelocityBallToGoalReward(), 0.5),
-            (VelocityPlayerToBallReward(), 0.1),
-        ),
-        termination_cond=GoalCondition(),
-        truncation_cond=TimeoutCondition(timeout_seconds=300.0),
-        auto_reset=True,
-        device=device,
-    )
+    ckpt: Optional[Dict[str, Any]] = None
+    start_update = 0
+    resumed_global_steps = 0
+    resumed_env_steps = 0
+    total_touches = 0.0
+    total_goals = 0.0
+
+    if cfg.resume is not None:
+        ckpt = _load_and_validate_checkpoint(Path(cfg.resume), device, cfg, batch_size)
+        start_update = int(ckpt["update"])
+        resumed_global_steps = int(ckpt["global_steps"])
+        resumed_env_steps = int(ckpt["env_steps"])
+        total_touches = float(ckpt["total_touches"])
+        total_goals = float(ckpt["total_goals"])
+        additional_updates = (cfg.total_steps - resumed_global_steps) // batch_size
+        target_updates = start_update + additional_updates
+    else:
+        target_updates = max(1, cfg.total_steps // batch_size)
+
+    renderer: Optional[RocketSimVisRenderer] = None
+    if cfg.render_env is not None:
+        renderer = RocketSimVisRenderer(
+            host=cfg.render_host,
+            port=cfg.render_port,
+            env_idx=cfg.render_env,
+        )
+
+    truncation_cond: Any
+    if cfg.no_touch_timeout > 0.0:
+        truncation_cond = AnyCondition(
+            TimeoutCondition(timeout_seconds=cfg.timeout_seconds),
+            NoTouchTimeoutCondition(timeout_seconds=cfg.no_touch_timeout),
+        )
+    else:
+        truncation_cond = TimeoutCondition(timeout_seconds=cfg.timeout_seconds)
+
+    if cfg.state_mutator == "random":
+        state_mutator_obj: Any = RandomStateMutator(device=device)
+    else:
+        state_mutator_obj = KickoffMutator()
+
+    try:
+        env = RLGymCudaEnv(
+            num_envs=n,
+            team_size=team_size,
+            cars_per_env=c,
+            tick_skip=cfg.tick_skip,
+            obs_builder=DefaultObs(zero_padding=None, device=device),
+            action_parser=LookupTableAction(device=device),
+            reward_fn=CombinedReward(
+                (GoalReward(), cfg.goal_weight),
+                (TouchReward(), cfg.touch_weight),
+                (VelocityBallToGoalReward(), cfg.ball_goal_weight),
+                (VelocityPlayerToBallReward(), cfg.player_ball_weight),
+            ),
+            state_mutator=state_mutator_obj,
+            termination_cond=GoalCondition(),
+            truncation_cond=truncation_cond,
+            renderer=renderer,
+            auto_reset=True,
+            device=device,
+        )
+    except Exception:
+        if renderer is not None:
+            renderer.close()
+        raise
 
     try:
         _, obs_dim = env.observation_space
         _, num_actions = env.action_space
 
-        agent = ActorCritic(obs_dim=obs_dim, num_actions=num_actions, hidden_dim=256).to(device)
-        optimizer = torch.optim.Adam(agent.parameters(), lr=cfg.lr, eps=1e-5)
+        if ckpt is not None:
+            ckpt_cfg = ckpt["config"]
+            ckpt_obs_dim = int(ckpt_cfg.get("obs_dim", -1))
+            ckpt_num_actions = int(ckpt_cfg.get("num_actions", -1))
+            if ckpt_obs_dim != obs_dim:
+                raise ValueError(
+                    f"Checkpoint obs_dim mismatch: checkpoint has {ckpt_obs_dim}, environment has {obs_dim}."
+                )
+            if ckpt_num_actions != num_actions:
+                raise ValueError(
+                    f"Checkpoint num_actions mismatch: checkpoint has {ckpt_num_actions}, environment has {num_actions}."
+                )
+
+        raw_agent = ActorCritic(
+            obs_dim=obs_dim, num_actions=num_actions, hidden_dim=cfg.hidden_dim
+        ).to(device)
+        optimizer = torch.optim.Adam(raw_agent.parameters(), lr=cfg.lr, eps=1e-5)
+
+        if ckpt is not None:
+            raw_agent.load_state_dict(ckpt["model_state_dict"])
+            optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+
+        if cfg.compile:
+            env.obs_builder.build_obs = maybe_compile(  # type: ignore[method-assign]
+                env.obs_builder.build_obs,
+                enabled=True,
+                backend=cfg.compile_backend,
+            )
+            env.reward_fn.get_rewards = maybe_compile(  # type: ignore[method-assign]
+                env.reward_fn.get_rewards,
+                enabled=True,
+                backend=cfg.compile_backend,
+            )
+            agent: Any = maybe_compile(
+                raw_agent,
+                enabled=True,
+                backend=cfg.compile_backend,
+            )
+        else:
+            agent = raw_agent
+
+        mark_cudagraph_step = (
+            cfg.compile
+            and cfg.compile_backend == "cudagraphs"
+            and hasattr(torch, "compiler")
+            and hasattr(torch.compiler, "cudagraph_mark_step_begin")
+        )
 
         # Pre-allocated GPU rollout buffers (zero host copies)
         obs_buf = torch.zeros((t, n, c, obs_dim), dtype=torch.float32, device=device)
@@ -357,14 +682,15 @@ def run_training(args: argparse.Namespace) -> Dict[str, float]:
         print(
             f"RLGym-CUDA Pure-GPU PPO | device={device_name} ({device}) | mode={cfg.mode} "
             f"(N={n}, C={c}, T={t}, batch={batch_size}, mb={effective_minibatch_size}, "
-            f"epochs={cfg.update_epochs}, updates={num_updates}, obs_dim={obs_dim}, actions={num_actions})"
+            f"epochs={cfg.update_epochs}, updates={target_updates}, obs_dim={obs_dim}, actions={num_actions})"
         )
 
-        total_touches = 0.0
-        total_goals = 0.0
         summary: Dict[str, float] = {}
+        last_update = start_update
+        global_steps = resumed_global_steps
+        global_env_steps = resumed_env_steps
 
-        for update in range(1, num_updates + 1):
+        for update in range(start_update + 1, target_updates + 1):
             touches_acc.zero_()
             goals_acc.zero_()
 
@@ -375,6 +701,9 @@ def run_training(args: argparse.Namespace) -> Dict[str, float]:
             for step in range(t):
                 obs_buf[step] = next_obs
                 dones_buf[step] = next_done
+
+                if mark_cudagraph_step:
+                    torch.compiler.cudagraph_mark_step_begin()
 
                 with torch.no_grad():
                     action, logprob, _, value = agent.get_action_and_value(
@@ -387,6 +716,8 @@ def run_training(args: argparse.Namespace) -> Dict[str, float]:
                 logprobs_buf[step] = logprob.reshape(n, c)
 
                 next_obs, reward, terminated, truncated, info = env.step(action_nc)
+                if renderer is not None:
+                    env.render()
                 rewards_buf[step] = reward
                 next_done = (terminated | truncated).unsqueeze(1).expand(n, c).to(dtype=torch.float32)
 
@@ -397,6 +728,8 @@ def run_training(args: argparse.Namespace) -> Dict[str, float]:
 
             # Vectorized GAE completely on GPU
             with torch.no_grad():
+                if mark_cudagraph_step:
+                    torch.compiler.cudagraph_mark_step_begin()
                 next_value = agent.get_value(next_obs.reshape(n * c, obs_dim)).reshape(n, c)
                 lastgaelam = torch.zeros((n, c), dtype=torch.float32, device=device)
                 for step in reversed(range(t)):
@@ -431,6 +764,9 @@ def run_training(args: argparse.Namespace) -> Dict[str, float]:
                     end = start + effective_minibatch_size
                     mb_inds = b_inds[start:end]
 
+                    if mark_cudagraph_step:
+                        torch.compiler.cudagraph_mark_step_begin()
+
                     _, newlogprob, entropy, newvalue = agent.get_action_and_value(
                         b_obs[mb_inds],
                         b_actions[mb_inds],
@@ -451,7 +787,7 @@ def run_training(args: argparse.Namespace) -> Dict[str, float]:
 
                     optimizer.zero_grad(set_to_none=True)
                     loss.backward()
-                    nn.utils.clip_grad_norm_(agent.parameters(), cfg.max_grad_norm)
+                    nn.utils.clip_grad_norm_(raw_agent.parameters(), cfg.max_grad_norm)
                     optimizer.step()
 
                     policy_loss_sum.add_(pg_loss.detach())
@@ -492,11 +828,12 @@ def run_training(args: argparse.Namespace) -> Dict[str, float]:
 
             total_touches += touches
             total_goals += goals
-            global_steps = update * batch_size
-            global_env_steps = update * n * t
+            last_update = update
+            global_steps = resumed_global_steps + (update - start_update) * batch_size
+            global_env_steps = resumed_env_steps + (update - start_update) * n * t
 
             print(
-                f"update={update:4d}/{num_updates} | global_steps={global_steps:9d} | "
+                f"update={update:4d}/{target_updates} | global_steps={global_steps:9d} | "
                 f"sps_env={sps_env:10,.0f} | sps_train={sps_train:10,.0f} | "
                 f"mean_reward={mean_reward:+.5f} | touches={int(touches):5d} | goals={int(goals):4d} | "
                 f"policy_loss={policy_loss_val:+.5f} | value_loss={value_loss_val:.5f} | "
@@ -520,6 +857,36 @@ def run_training(args: argparse.Namespace) -> Dict[str, float]:
                 "vram_mb": vram_mb,
                 "peak_vram_mb": peak_vram_mb,
             }
+
+        if cfg.save_checkpoint is not None:
+            ckpt_path = Path(cfg.save_checkpoint)
+            ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+            ckpt_payload = {
+                "model_state_dict": raw_agent.state_dict(),
+                "optimizer_state_dict": optimizer.state_dict(),
+                "update": int(last_update),
+                "global_steps": int(global_steps),
+                "env_steps": int(global_env_steps),
+                "total_touches": float(total_touches),
+                "total_goals": float(total_goals),
+                "config": {
+                    "mode": str(cfg.mode),
+                    "obs_dim": int(obs_dim),
+                    "num_actions": int(num_actions),
+                    "hidden_dim": int(cfg.hidden_dim),
+                    "lr": float(cfg.lr),
+                    "gamma": float(cfg.gamma),
+                    "gae_lambda": float(cfg.gae_lambda),
+                    "clip_coef": float(cfg.clip_coef),
+                    "ent_coef": float(cfg.ent_coef),
+                    "vf_coef": float(cfg.vf_coef),
+                    "tick_skip": int(cfg.tick_skip),
+                    "seed": int(cfg.seed),
+                    "timeout_seconds": float(cfg.timeout_seconds),
+                    "state_mutator": str(cfg.state_mutator),
+                },
+            }
+            torch.save(ckpt_payload, ckpt_path)
 
         return summary
     finally:
