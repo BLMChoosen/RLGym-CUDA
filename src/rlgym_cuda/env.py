@@ -40,6 +40,9 @@ def _needs_masked_reset(component: Any) -> bool:
     from .reward_functions.combined_reward import CombinedReward
     from .reward_functions.velocity_rewards import VelocityBallToGoalReward
 
+    if "reset" in getattr(component, "__dict__", {}):
+        return True
+
     comp_type = type(component)
     reset_fn = comp_type.reset
 

@@ -102,10 +102,19 @@ class CUDAGraphEnvWrapper:
         )
         if self._is_discrete_action:
             self._actions_in: torch.Tensor = torch.zeros((n, c), dtype=torch.int64, device=dev)
+            self._allowed_action_shapes: Tuple[Tuple[int, ...], ...] = (
+                (n, c),
+                (n, c, 1),
+                (total_cars,),
+                (total_cars, 1),
+            )
         elif isinstance(act_space, tuple) and len(act_space) == 2 and act_space[0] == "continuous":
-            self._actions_in = torch.zeros((n, c, int(act_space[1])), dtype=torch.float32, device=dev)
+            act_dim = int(act_space[1])
+            self._actions_in = torch.zeros((n, c, act_dim), dtype=torch.float32, device=dev)
+            self._allowed_action_shapes = ((n, c, act_dim), (total_cars, act_dim))
         else:
             self._actions_in = torch.zeros((n, c, NUM_ACTIONS), dtype=torch.float32, device=dev)
+            self._allowed_action_shapes = ((n, c, NUM_ACTIONS), (total_cars, NUM_ACTIONS))
 
         self._engine_actions: torch.Tensor = torch.empty(
             (total_cars, NUM_ACTIONS), dtype=torch.float32, device=dev
@@ -287,10 +296,13 @@ class CUDAGraphEnvWrapper:
             raise ValueError(
                 f"Discrete action space expects integer action indices, got dtype {actions.dtype}."
             )
-        if actions.numel() != self._actions_in.numel():
+        if actions.shape not in self._allowed_action_shapes:
+            expected = (
+                ", ".join(str(s) for s in self._allowed_action_shapes[:-1])
+                + f", or {self._allowed_action_shapes[-1]}"
+            )
             raise ValueError(
-                f"actions must have {self._actions_in.numel()} elements (matching shape "
-                f"{tuple(self._actions_in.shape)}), got shape {tuple(actions.shape)}."
+                f"actions must have shape {expected}, got {tuple(actions.shape)}."
             )
 
         if actions.data_ptr() != self._actions_in.data_ptr():
