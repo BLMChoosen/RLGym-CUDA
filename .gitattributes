@@ -1,2 +1,14 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Explicit text normalization
+*.svg text eol=lf
+
+# Binary files
+*.png binary
+*.gif binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.pt binary
+*.pth binary

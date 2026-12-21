@@ -24,6 +24,22 @@
 
 ---
 
+## Live Demo & 1v1 PPO Results
+
+Trained end-to-end on a single **NVIDIA GeForce RTX 5060** with `rocketsim-cuda==0.1.10` and `rlgym-cuda==0.2.0` (`N=2048` parallel `1v1` arenas, `T=32`, `--no-touch-timeout 15`): **`10.49M` agent steps in `80s`**, **`31,005` ball touches**, **`2,386` goals**, avg **`811k` env SPS** (peak **`897k`**) / **`145k` train SPS** (peak **`157k`**), **`70.8 MB` VRAM**.
+
+<p align="center">
+  <img src="assets/demo_1v1.gif" alt="Trained 1v1 PPO bot rendered in RocketSimVis" width="640"/>
+  <br/>
+  <sub>Live 1v1 PPO policy replayed at 15 Hz through <code>RocketSimVisRenderer</code> (UDP <code>127.0.0.1:9273</code>).</sub>
+</p>
+
+<p align="center">
+  <img src="assets/training_1v1_10m.svg" alt="1v1 PPO training metrics: throughput, ball touches, and goals" width="800"/>
+</p>
+
+---
+
 ## Architectural Design
 
 Traditional RLGym v2 (`RLGym-Original`) steps physics through per-arena Python objects (`GameState`, `Car`, `PhysicsObject`) and NumPy arrays on CPU (`RocketSimEngine` in `rlgym/rocket_league/sim/rocketsim_engine.py`). Scaling to thousands of concurrent arenas saturates CPU cores and introduces PCIe host-device copy bottlenecks.

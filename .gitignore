@@ -28,6 +28,12 @@ htmlcov/
 # Logs
 *.log
 logs/
+assets/train_*_log.txt
+
+# Model checkpoints
+checkpoints/
+*.pt
+*.pth
 
 # OS / editor artifacts
 .DS_Store
