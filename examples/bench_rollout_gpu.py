@@ -28,6 +28,8 @@ from rlgym_cuda import (
     VelocityBallToGoalReward,
     VelocityPlayerToBallReward,
 )
+from rlgym_cuda.compile_utils import maybe_compile
+from rlgym_cuda.cuda_graph import CUDAGraphEnvWrapper
 
 
 def parse_args() -> argparse.Namespace:
@@ -76,6 +78,22 @@ def parse_args() -> argparse.Namespace:
         default="cuda:0",
         help="CUDA device to benchmark on (default: cuda:0).",
     )
+    parser.add_argument(
+        "--cuda-graph",
+        action="store_true",
+        help="Enable opt-in 3-segment PyTorch CUDA Graph capture via CUDAGraphEnvWrapper.",
+    )
+    parser.add_argument(
+        "--compile",
+        action="store_true",
+        help="Enable opt-in torch.compile via maybe_compile (with safe Triton fallback).",
+    )
+    parser.add_argument(
+        "--compile-backend",
+        type=str,
+        default="inductor",
+        help="Backend passed to torch.compile when --compile is set (default: inductor).",
+    )
     return parser.parse_args()
 
 
@@ -116,16 +134,38 @@ def main() -> None:
         device=device,
     )
 
+    run_env: RLGymCudaEnv | CUDAGraphEnvWrapper = env
     try:
-        _, num_actions = env.action_space
-        env.reset()
+        if args.compile:
+            env.obs_builder.build_obs = maybe_compile(  # type: ignore[method-assign]
+                env.obs_builder.build_obs,
+                enabled=True,
+                backend=args.compile_backend,
+            )
+            env.reward_fn.get_rewards = maybe_compile(  # type: ignore[method-assign]
+                env.reward_fn.get_rewards,
+                enabled=True,
+                backend=args.compile_backend,
+            )
+
+        if args.cuda_graph:
+            run_env = CUDAGraphEnvWrapper(env, warmup_steps=3)
+
+        _, num_actions = run_env.action_space
+        run_env.reset()
 
         action_buf = torch.empty(
-            (env.num_envs, env.cars_per_env),
+            (run_env.num_envs, run_env.cars_per_env),
             dtype=torch.int64,
             device=device,
         )
         generator = torch.Generator(device=device).manual_seed(args.seed)
+        mark_cudagraph_step = (
+            args.compile
+            and args.compile_backend == "cudagraphs"
+            and hasattr(torch, "compiler")
+            and hasattr(torch.compiler, "cudagraph_mark_step_begin")
+        )
 
         for _ in range(args.warmup_steps):
             torch.randint(
@@ -136,7 +176,9 @@ def main() -> None:
                 device=device,
                 out=action_buf,
             )
-            env.step(action_buf)
+            if mark_cudagraph_step:
+                torch.compiler.cudagraph_mark_step_begin()
+            run_env.step(action_buf)
 
         torch.cuda.synchronize(device)
         start = time.perf_counter()
@@ -150,13 +192,15 @@ def main() -> None:
                 device=device,
                 out=action_buf,
             )
-            env.step(action_buf)
+            if mark_cudagraph_step:
+                torch.compiler.cudagraph_mark_step_begin()
+            run_env.step(action_buf)
 
         torch.cuda.synchronize(device)
         elapsed = time.perf_counter() - start
 
         total_env_steps = args.num_envs * args.steps
-        total_agent_steps = total_env_steps * env.cars_per_env
+        total_agent_steps = total_env_steps * run_env.cars_per_env
         total_physics_ticks = total_env_steps * args.tick_skip
 
         env_sps = total_env_steps / elapsed
@@ -164,11 +208,13 @@ def main() -> None:
         physics_tps = total_physics_ticks / elapsed
 
         device_name = torch.cuda.get_device_name(device)
+        mode_str = "cuda-graph" if args.cuda_graph else ("compile:" + args.compile_backend if args.compile else "eager")
         print("RLGym-CUDA End-to-End GPU Rollout Benchmark")
         print(f"  Device         : {device_name} ({device})")
+        print(f"  Mode           : {mode_str}")
         print(
-            f"  Config         : num_envs={env.num_envs}, cars_per_env={env.cars_per_env}, "
-            f"tick_skip={args.tick_skip}, obs_dim={env.observation_space[1]}, actions={num_actions}"
+            f"  Config         : num_envs={run_env.num_envs}, cars_per_env={run_env.cars_per_env}, "
+            f"tick_skip={args.tick_skip}, obs_dim={run_env.observation_space[1]}, actions={num_actions}"
         )
         print(f"  Iterations     : warmup={args.warmup_steps}, timed_steps={args.steps}")
         print(f"  Elapsed        : {elapsed:.4f} s")
@@ -176,7 +222,7 @@ def main() -> None:
         print(f"  Agent Steps/s  : {agent_sps:,.0f}")
         print(f"  Physics Ticks/s: {physics_tps:,.0f}")
     finally:
-        env.close()
+        run_env.close()
 
 
 if __name__ == "__main__":
