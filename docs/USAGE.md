@@ -363,6 +363,8 @@ Train a `1v0` agent with custom shaping and save a `weights_only=True`-compatibl
 | `tests/test_train_ppo_smoke.py` | **NVIDIA CUDA GPU** + `rocketsim-cuda` | End-to-end pure-GPU PPO smoke across `1v0`, `1v1`, and `2v2` |
 | `tests/test_phase3_optimizations.py` | **NVIDIA CUDA GPU** + `rocketsim-cuda` | Fused kernel parity, masked reset safety, `compile_utils`, `CUDAGraphEnvWrapper` |
 | `tests/test_train_ppo_checkpoint.py` | **NVIDIA CUDA GPU** + `rocketsim-cuda` | `--save-checkpoint`, `--resume`, `--render-env`, `--compile`, error guards |
+| `tests/test_phase3_acceptance.py` | **NVIDIA CUDA GPU** + `rocketsim-cuda` | Phase 3 black-box export parity, CUDA Graph buffer aliasing, benchmark/profiler CLI flags |
+| `tests/test_phase3_regressions.py` | **NVIDIA CUDA GPU** + `rocketsim-cuda` | Phase 3 regression tests for CUDA Graph shape validation, masked resets, and compiled wrappers |
 
 Run the CPU-only packaging tests:
 
@@ -387,7 +389,7 @@ Follow this checklist when preparing a tagged release (do not run publish comman
    .\.venv\Scripts\pytest.exe -v
    .\.venv\Scripts\python.exe -m pip check
    ```
-2. Verify `version` in `pyproject.toml`, `__version__` in `src/rlgym_cuda/__init__.py`, `CHANGELOG`/release docs, and `.github/workflows/ci.yml` match the target tag (for example, `0.2.0`).
+2. Verify `version` in `pyproject.toml`, `__version__` in `src/rlgym_cuda/__init__.py`, release docs, and `.github/workflows/ci.yml` match the target tag (for example, `0.2.0`).
 3. Clean previous build artifacts and build pure-Python `sdist` and `wheel` distributions:
    ```powershell
    python -m pip install --upgrade build twine

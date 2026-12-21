@@ -73,6 +73,8 @@ EXPECTED_GPU_TEST_FILES: Tuple[str, ...] = (
     "test_train_ppo_smoke.py",
     "test_phase3_optimizations.py",
     "test_train_ppo_checkpoint.py",
+    "test_phase3_acceptance.py",
+    "test_phase3_regressions.py",
 )
 
 

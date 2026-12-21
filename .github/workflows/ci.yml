@@ -82,3 +82,5 @@ jobs:
       #   - tests/test_train_ppo_smoke.py
       #   - tests/test_phase3_optimizations.py
       #   - tests/test_train_ppo_checkpoint.py
+      #   - tests/test_phase3_acceptance.py
+      #   - tests/test_phase3_regressions.py

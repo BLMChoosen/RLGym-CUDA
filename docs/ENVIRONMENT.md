@@ -16,7 +16,7 @@ Verified on the target workstation:
 | **PyTorch** | `2.11.0+cu128` (CUDA `12.8`, `torch.cuda.is_available() == True`) |
 | **Physics Engine** | `rocketsim-cuda 0.1.8` (local prebuilt `cp314` wheel from `RocketSim\dist\`) |
 | **RLGym API** | `rlgym-api 2.0.0`, `rlgym 2.0.1` |
-| **Local Package** | `rlgym-cuda 0.1.0` (editable install at `C:\Users\Choosen\Documents\Estudo-Executor\RLGym-CUDA`) |
+| **Local Package** | `rlgym-cuda 0.2.0` (editable install at `C:\Users\Choosen\Documents\Estudo-Executor\RLGym-CUDA`) |
 
 ---
 
@@ -103,7 +103,7 @@ Verified via `.\.venv\Scripts\python.exe -m pip list`:
 
 | Package | Version | Notes |
 | :--- | :--- | :--- |
-| `rlgym-cuda` | `0.1.0` | Editable (`C:\Users\Choosen\Documents\Estudo-Executor\RLGym-CUDA`) |
+| `rlgym-cuda` | `0.2.0` | Editable (`C:\Users\Choosen\Documents\Estudo-Executor\RLGym-CUDA`) |
 | `rocketsim-cuda` | `0.1.8` | Local `cp314` CUDA wheel (`RocketSim\dist\`) |
 | `torch` | `2.11.0+cu128` | PyTorch CUDA 12.8 (`cu128` index) |
 | `rlgym` | `2.0.1` | Top-level installation package |
@@ -126,7 +126,7 @@ C:\Users\Choosen\Documents\Estudo-Executor\RLGym-CUDA\.venv\Scripts\python.exe -
 
 Expected output confirms:
 - `torch: 2.11.0+cu128 cuda: True device: NVIDIA GeForce RTX 5060`
-- `rocketsim_cuda: 0.1.8 rlgym: 2.0.1 rlgym-api: 2.0.0 rlgym_cuda: 0.1.0`
+- `rocketsim_cuda: 0.1.8 rlgym: 2.0.1 rlgym-api: 2.0.0 rlgym_cuda: 0.2.0`
 
 ### 2. Live GPU `RocketSimBatchedEnv` Smoke Test
 
